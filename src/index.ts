@@ -28,6 +28,13 @@ app.use(
   })
 );
 app.use(compression());
+// Keep this host's JSON out of search results: Google can index API responses (for example a blog
+// post's JSON) next to the real page on the frontend. A header, not a robots.txt Disallow, because
+// Googlebot must still fetch this API when it renders client-rendered pages.
+app.use((_req, res, next) => {
+  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  next();
+});
 app.use(
   cors({
     // Same-origin requests send no Origin header; cross-origin ones must be allow-listed
