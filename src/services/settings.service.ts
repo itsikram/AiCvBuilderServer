@@ -40,7 +40,9 @@ export interface SettingDefinition {
   placeholder?: string;
 }
 
-const SUPPORT_ADDRESS = "support@aicvbuilderbd.online";
+// Same address as SUPPORT_EMAIL in the client's src/lib/site.ts. Not an @aicvbuilderbd.online one: the
+// domain has no MX records (checked 2026-12-24), so contact-form emails to it would not arrive.
+const SUPPORT_ADDRESS = "mdikram295@gmail.com";
 
 /** A plan's limit as set in Admin -> Plans, else the built-in value. */
 const planLimit = (slug: "free" | "premium", field: "maxResumes" | "maxAiRequests") => async () => {
