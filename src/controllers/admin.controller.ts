@@ -525,7 +525,7 @@ export const getActivity = asyncHandler(async (req: AuthRequest, res: Response) 
   });
 });
 
-/** Sends a test email (to `to`, or to the signed-in admin) with the saved SMTP settings. */
+/** Sends a test email (to `to`, or to the signed-in admin) with the saved Email settings. */
 export const sendAdminTestEmail = asyncHandler(async (req: AuthRequest, res: Response) => {
   const raw = typeof req.body?.to === "string" ? req.body.to.trim() : "";
   const to = raw || req.user!.email;
@@ -705,6 +705,13 @@ const normalizeSettingValue = (definition: SettingDefinition, raw: unknown): str
           throw new ApiError(400, "That JSON has no client_email or private_key. Download a JSON key for a service account.");
         }
         return JSON.stringify(key);
+      }
+      if (definition.key === "EMAIL_PROVIDER") {
+        const provider = value.toLowerCase();
+        if (provider !== "smtp" && provider !== "resend") {
+          throw new ApiError(400, `${definition.label} must be "smtp" or "resend"`);
+        }
+        return provider;
       }
       return value;
   }

@@ -1,5 +1,5 @@
 /**
- * Sends one test email with the saved Email (SMTP) settings (Admin -> Settings, .env fallback).
+ * Sends one test email with the saved Email settings (Admin -> Settings, .env fallback).
  *   Local:  npx tsx src/scripts/test-email.ts you@example.com
  *   cPanel: node dist/scripts/test-email.js you@example.com
  */

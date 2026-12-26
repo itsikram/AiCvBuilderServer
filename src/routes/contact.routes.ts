@@ -39,7 +39,9 @@ router.post(
       sendEmail(
         to,
         `[${config.app.name}] Contact form: ${name}`,
-        `<p><strong>From:</strong> ${escapeHtml(name)} &lt;${escapeHtml(email)}&gt;</p><p style="white-space:pre-wrap">${escapeHtml(message)}</p>`
+        `<p><strong>From:</strong> ${escapeHtml(name)} &lt;${escapeHtml(email)}&gt;</p><p style="white-space:pre-wrap">${escapeHtml(message)}</p>`,
+        // Replying to the email answers the visitor
+        { replyTo: email }
       ).catch((error) => console.warn("Contact email failed:", (error as Error).message));
     }
 
