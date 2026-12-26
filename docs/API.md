@@ -246,11 +246,28 @@ Multipart `file` (PDF or .docx, up to 10 MB) and optional `resumeId`; same resul
 { "planSlug": "premium", "billingCycle": "monthly", "couponCode": "AICVBD20" }
 ```
 
-### POST /payments/bkash
-### POST /payments/nagad
+### GET /payments/methods (auth)
+What checkout offers: the wallets switched on in Admin -> Payments with the number to pay to, and
+`card: true` only when SSLCommerz is set up.
+```json
+{ "methods": [{ "method": "bkash", "name": "bKash", "number": "017…", "accountType": "personal", "instructions": "" }], "card": false }
+```
+
+### POST /payments/manual (auth)
+A bKash, Nagad or Rocket payment the customer has already sent; an admin approves or declines it.
+```json
+{ "method": "nagad", "senderNumber": "017XXXXXXXX", "transactionId": "71R5ABCD", "planSlug": "premium", "billingCycle": "monthly", "couponCode": "AICVBD20" }
+```
+400 when the number or transaction ID looks wrong, 409 when the transaction ID was already
+submitted, 503 when that method is off. `POST /payments/bkash` and `GET /payments/bkash/config` still
+work for pages loaded before this existed.
+
+### GET /payments/history (auth)
+The user's own payments: `item`, `amount`, `provider`, `status`, `transactionId`, `declineReason`.
 
 ### POST /payments/sslcommerz/ipn
-SSLCommerz IPN callback (server-to-server).
+SSLCommerz IPN callback (server-to-server). Only for SSLCommerz checkouts, and checked with
+SSLCommerz's validation API before anything is granted.
 
 ---
 
@@ -286,7 +303,7 @@ if the email must be verified first, 404 if no trial is offered.
 ## Passes, extras and growth
 
 - `GET /payments/plans` includes `priceWeekly` (7-day pass; 0 hides it).
-- Checkout (`POST /payments/bkash`, `/payments/sslcommerz`, `/payments/nagad`) takes either a pass
+- Checkout (`POST /payments/manual`, `/payments/sslcommerz`) takes either a pass
   (`planSlug`, `billingCycle`: `weekly` | `monthly` | `yearly`, optional `couponCode`) or a product
   (`productSlug`, plus `orderNotes` and/or `resumeId` for services). Passes add 7/30/365 days after the current
   end date. Paid Premium ends on its date; an hourly job moves it to Free and emails the user, and sends one
@@ -370,7 +387,24 @@ outcomes and admin plan changes. `type` is one of the `types` the response lists
   "last24h": { "cv.created": 1 } }
 ```
 ### PATCH /admin/users/:id
-### GET /admin/payments
+### GET /admin/payments?view=&provider=&search=&from=&to=&page=&limit=
+Every customer's payments, by any method. `view`: `review` (waiting for an admin), `completed`,
+`failed`, `unfinished` (checkout opened, never paid) or `all`. `search` matches the customer's name,
+email, number or the transaction ID; `from` and `to` are Bangladesh dates (`2026-12-26`). Returns
+`payments`, `total`, `page`, `pages`, `counts` per view, `received` (approved total, and per method)
+and `awaitingReview` (ignores the filters).
+### PATCH /admin/payments/:id
+```json
+{ "status": "completed", "note": "optional" }
+```
+`completed` approves and gives what was bought, once; `failed` declines and emails the customer, with
+`note` as the reason. A declined payment can be approved later; an approved one returns 409.
+### GET /admin/payment-methods, PUT /admin/payment-methods/:method
+```json
+{ "number": "017XXXXXXXX", "accountType": "personal", "instructions": "", "enabled": true }
+```
+`method`: `bkash`, `nagad` or `rocket`. `accountType`: `personal` (Send Money), `merchant` (Payment) or
+`agent` (Cash Out).
 ### GET /admin/coupons
 ### POST /admin/coupons
 ### GET /admin/templates
@@ -386,7 +420,7 @@ isn't set up, 422 with the mail server's error (each SMTP port tried, or Resend'
 
 ### Admin notification emails
 Admins are emailed (in the background, never delaying the request) when a user signs up, submits a
-purchase request (a bKash payment to review, or a Premium checkout started) or creates a CV (new,
+purchase request (a bKash, Nagad or Rocket payment to review, or a card checkout started) or creates a CV (new,
 duplicated, imported, uploaded or translated). Recipients: `ADMIN_NOTIFICATION_EMAILS`, else every
 admin account. Each event can be switched off in Admin -> Settings -> Admin notifications
 (`NOTIFY_NEW_USER`, `NOTIFY_PURCHASE_REQUEST`, `NOTIFY_CV_CREATED`).

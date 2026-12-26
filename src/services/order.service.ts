@@ -103,6 +103,11 @@ export const cancelOrdersForPayment = async (paymentId: string) => {
   await prisma.order.updateMany({ where: { paymentId, status: "awaiting_payment" }, data: { status: "cancelled" } });
 };
 
+/** A declined payment is approved after all: its order can be fulfilled again. */
+export const reopenOrdersForPayment = async (paymentId: string) => {
+  await prisma.order.updateMany({ where: { paymentId, status: "cancelled" }, data: { status: "awaiting_payment" } });
+};
+
 const ADMIN_STATUSES: OrderStatus[] = ["in_progress", "delivered", "cancelled"];
 
 /** An admin moves a service order along; "delivered" emails the customer the delivery message. */

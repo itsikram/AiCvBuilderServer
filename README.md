@@ -28,7 +28,7 @@ API for a bilingual (Bangla/English) CV builder for the Bangladesh job market: C
 - **Bilingual** — English + Bangla (বাংলা)
 - **Dark/Light mode**
 - **Authentication** — JWT + Google OAuth + email verification + password reset
-- **Payments** — SSLCommerz, bKash, Nagad (integration-ready)
+- **Payments** — bKash, Nagad and Rocket reviewed by an admin; SSLCommerz cards (optional)
 - **Subscription plans** — Free (2 resumes) & Premium (unlimited), with a free Premium trial (7 days by default, no payment details; set in Admin → Plans)
 - **Referral & coupon system**
 - **Admin panel** — Users, revenue, coupons, templates, blogs, settings with a "send test email" check
@@ -52,7 +52,7 @@ API for a bilingual (Bangla/English) CV builder for the Bangladesh job market: C
 | Cache | Redis (ioredis) |
 | AI | Google Gemini 2.5 Flash |
 | Auth | JWT + Google OAuth |
-| Payments | SSLCommerz, bKash, Nagad |
+| Payments | bKash, Nagad, Rocket (manual review), SSLCommerz (optional) |
 | Email | Gmail/SMTP (Nodemailer) or Resend |
 | Files | Cloudinary |
 | PDF | PDFKit |
@@ -181,7 +181,8 @@ See [docs/API.md](docs/API.md) for full endpoint reference.
 | POST | `/resumes/ai/ats-check` | ATS analysis |
 | POST | `/cover-letters/generate` | AI cover letter |
 | GET | `/payments/plans` | Subscription plans |
-| POST | `/payments/sslcommerz` | Initiate payment |
+| POST | `/payments/manual` | Submit a bKash, Nagad or Rocket payment for review |
+| POST | `/payments/sslcommerz` | Start a card payment |
 | GET | `/admin/dashboard` | Admin stats |
 | GET | `/admin/analytics` | Business analytics (range 7d/30d/90d/365d) |
 | GET | `/admin/seo` | Search Console report, tracked keywords, CV keyword ideas |
@@ -252,11 +253,13 @@ Coupon code `AICVBD20` — 20% off Premium (seeded).
 
 ## Payment Setup
 
-### SSLCommerz
-Set `SSL_STORE_ID`, `SSL_STORE_PASS`, callback URLs in `.env`.
+### bKash, Nagad and Rocket
+No gateway account is needed. In Admin -> Payments -> Payment numbers, enter the numbers customers pay
+to. Customers send the money, submit their number and transaction ID, and an admin approves each payment
+on the same page after finding it in the wallet app.
 
-### bKash / Nagad
-Structure is ready; configure sandbox credentials and complete token APIs in `payment.service.ts`.
+### SSLCommerz (optional)
+Card checkout stays hidden until this is set up. Set `SSL_STORE_ID`, `SSL_STORE_PASS`, callback URLs in `.env`.
 
 ## License
 

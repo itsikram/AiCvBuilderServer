@@ -94,6 +94,21 @@ export const serializePayment = (payment: Payment & { user?: UserRef | null }) =
   };
 };
 
+/** A payment as its own customer sees it: no admin notes or reviewer. */
+export const serializeMyPayment = (payment: Payment, item: string) => ({
+  _id: payment.id,
+  item,
+  billingCycle: payment.billingCycle,
+  amount: payment.amount,
+  currency: payment.currency,
+  provider: payment.provider,
+  status: payment.status,
+  transactionId: payment.transactionId,
+  createdAt: payment.createdAt,
+  declineReason:
+    payment.status === "failed" ? (payment.providerData as { declineReason?: string } | null)?.declineReason || undefined : undefined,
+});
+
 export const serializeBlog = (blog: Partial<Blog> & { id: string; author?: UserRef | null }) => {
   const { author, authorId, ...rest } = blog;
   return {

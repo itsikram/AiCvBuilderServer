@@ -63,6 +63,14 @@ enum PaymentProvider {
   sslcommerz
   bkash
   nagad
+  rocket
+}
+
+/// What kind of wallet account a payment number is: how customers pay it differs
+enum WalletAccountType {
+  personal
+  merchant
+  agent
 }
 
 enum PaymentStatus {
@@ -255,6 +263,8 @@ model Payment {
   provider          PaymentProvider
   status            PaymentStatus   @default(pending)
   transactionId     String          @unique @db.VarChar(191)
+  /// Manual payments: the bKash, Nagad or Rocket number the customer paid from
+  senderNumber      String?         @db.VarChar(20)
   providerSessionId String?         @db.VarChar(191)
   providerData      Json?
   couponCode        String?         @db.VarChar(40)
@@ -390,15 +400,16 @@ model PageContent {
 /// Manual payment numbers (bKash, Nagad) shown on the Billing page. Each admin
 /// update adds a row and deactivates the previous one, so changes keep a history.
 model PaymentConfig {
-  id           String          @id @default(cuid()) @db.VarChar(36)
-  provider     PaymentProvider @default(bkash)
-  number       String?         @db.VarChar(40)
-  instructions String          @db.Text
-  enabled      Boolean         @default(true)
-  isActive     Boolean         @default(true)
-  updatedById  String?         @db.VarChar(36)
-  createdAt    DateTime        @default(now())
-  updatedAt    DateTime        @updatedAt
+  id           String            @id @default(cuid()) @db.VarChar(36)
+  provider     PaymentProvider   @default(bkash)
+  number       String?           @db.VarChar(40)
+  accountType  WalletAccountType @default(personal)
+  instructions String            @db.Text
+  enabled      Boolean           @default(true)
+  isActive     Boolean           @default(true)
+  updatedById  String?           @db.VarChar(36)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
 
   updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
 
