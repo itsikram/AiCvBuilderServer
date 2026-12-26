@@ -7,8 +7,23 @@ import { activatePremium, PASS_DAYS, type PassCycle } from "./subscription.servi
 import { incrementMetrics } from "./analytics.service.js";
 import { ApiError } from "../utils/ApiError.js";
 import { recordPaymentOutcome } from "./activity.service.js";
-import { cancelOrdersForPayment, fulfillOrderForPayment } from "./order.service.js";
-import type { PaymentProvider, Product } from "../generated/prisma/client.js";
+import { cancelOrdersForPayment, fulfillOrderForPayment, reopenOrdersForPayment } from "./order.service.js";
+import { bdDate, notifyUser } from "./notification.service.js";
+import {
+  ACCOUNT_TYPES,
+  isAccountType,
+  isWalletNumber,
+  MANUAL_METHODS,
+  manualPaymentProblem,
+  METHOD_NAMES,
+  normalizeTransactionId,
+  normalizeWalletNumber,
+  PLACEHOLDER_PREFIX,
+  type ManualMethod,
+} from "./manualPayment.js";
+import { Prisma, type Payment, type PaymentConfig, type PaymentProvider, type Product } from "../generated/prisma/client.js";
+
+const PASS_LENGTHS: Record<PassCycle, string> = { weekly: "7-day", monthly: "30-day", yearly: "1-year" };
 
 export const isPassCycle = (value: unknown): value is PassCycle => typeof value === "string" && Object.hasOwn(PASS_DAYS, value);
 
@@ -37,7 +52,10 @@ export const calculatePrice = async (
           coupon.discountType === "percentage"
             ? (amount * coupon.discountValue) / 100
             : coupon.discountValue;
-        amount = Math.max(0, amount - discount);
+        // Whole taka, in the customer's favour: people type this amount into their wallet app
+        const discounted = Math.max(0, Math.floor(amount - discount));
+        discount = amount - discounted;
+        amount = discounted;
       }
     }
   }
@@ -88,8 +106,7 @@ export const resolvePurchase = async (userId: string, input: PurchaseInput): Pro
   const planSlug = String(input.planSlug || "premium");
   const billingCycle = isPassCycle(input.billingCycle) ? input.billingCycle : "monthly";
   const { amount, discount, plan } = await calculatePrice(planSlug, billingCycle, input.couponCode);
-  const length = { weekly: "7-day", monthly: "30-day", yearly: "1-year" }[billingCycle];
-  return { label: `${plan.name} ${length} pass`, amount, discount, planSlug, billingCycle, couponCode: input.couponCode || undefined };
+  return { label: `${plan.name} ${PASS_LENGTHS[billingCycle]} pass`, amount, discount, planSlug, billingCycle, couponCode: input.couponCode || undefined };
 };
 
 /** Records a pending payment (and, for a product, its order awaiting payment). */
@@ -98,7 +115,8 @@ export const createPendingPayment = async (
   purchase: Purchase,
   provider: PaymentProvider,
   transactionId: string,
-  providerData?: Record<string, unknown>
+  providerData?: Record<string, unknown>,
+  senderNumber?: string
 ) => {
   const payment = await prisma.payment.create({
     data: {
@@ -111,6 +129,7 @@ export const createPendingPayment = async (
       provider,
       status: "pending",
       transactionId,
+      senderNumber,
       providerData: providerData ? asJson(providerData) : undefined,
       couponCode: purchase.couponCode,
       discountAmount: purchase.discount,
@@ -139,6 +158,7 @@ type PaymentRow = {
   productSlug: string | null;
   couponCode: string | null;
   amount: number;
+  currency: string;
 };
 
 /** Gives what a now-completed payment bought (a pass or a product), counts the coupon and the revenue. */
@@ -151,6 +171,15 @@ export const completePayment = async (payment: PaymentRow) => {
   const user = payment.userId ? await prisma.user.findUnique({ where: { id: payment.userId } }) : null;
   if (user) {
     await activatePremium(user, payment.billingCycle ?? "monthly");
+    notifyUser(user, {
+      subject: "Payment confirmed: your Premium is active",
+      heading: "Thanks, your Premium is active",
+      paragraphs: [
+        `We've confirmed your payment of ${payment.currency} ${payment.amount.toLocaleString("en-US")}.`,
+        user.subscriptionExpiresAt ? `Premium is active until ${bdDate(user.subscriptionExpiresAt)}. It doesn't renew by itself.` : "Premium is active on your account.",
+      ],
+      link: { label: "Open my dashboard", path: "/dashboard" },
+    });
   }
 
   if (payment.couponCode) {
@@ -213,36 +242,241 @@ export const initiateSSLCommerzPayment = async (
   return { gatewayUrl: apiResponse.GatewayPageURL, transactionId };
 };
 
+/**
+ * Asks SSLCommerz itself whether a payment is good. The callback's own fields prove nothing:
+ * anyone can post to that address.
+ */
+const sslcommerzConfirms = async (payment: Payment, valId: string): Promise<boolean> => {
+  const ssl = await integrations.sslcommerz();
+  if (!ssl.storeId || !ssl.storePass || !valId) return false;
+  const result = await new SSLCommerzPayment(ssl.storeId, ssl.storePass, ssl.isLive).validate({ val_id: encodeURIComponent(valId) });
+  return (
+    (result?.status === "VALID" || result?.status === "VALIDATED") &&
+    result.tran_id === payment.transactionId &&
+    Number(result.amount) >= payment.amount
+  );
+};
+
 export const handleSSLCommerzIPN = async (body: Record<string, string>) => {
-  const { tran_id, status, val_id, amount } = body;
-  const payment = tran_id ? await prisma.payment.findUnique({ where: { transactionId: String(tran_id) } }) : null;
+  const { tran_id, status, val_id } = body ?? {};
+  // Only SSLCommerz checkouts: a bKash, Nagad or Rocket payment is approved by an admin, never here
+  const payment = tran_id
+    ? await prisma.payment.findFirst({ where: { transactionId: String(tran_id), provider: "sslcommerz" } })
+    : null;
   if (!payment) throw new ApiError(404, "Payment not found");
 
   if (payment.status === "completed") return { message: "Already processed" };
 
   if (status === "VALID" || status === "VALIDATED") {
-    await prisma.payment.update({
-      where: { id: payment.id },
-      data: { status: "completed", providerData: asJson({ val_id, amount, ...body }) },
+    if (!(await sslcommerzConfirms(payment, String(val_id ?? "")))) {
+      throw new ApiError(400, "SSLCommerz did not confirm this payment");
+    }
+    const { count } = await prisma.payment.updateMany({
+      where: { id: payment.id, status: { not: "completed" } },
+      data: { status: "completed", providerData: asJson({ ...body }) },
     });
+    if (!count) return { message: "Already processed" };
     await completePayment(payment);
     recordPaymentOutcome(payment, true, "confirmed by SSLCommerz");
     return { message: "Payment successful" };
   }
 
-  await prisma.payment.update({ where: { id: payment.id }, data: { status: "failed" } });
+  const { count } = await prisma.payment.updateMany({ where: { id: payment.id, status: "pending" }, data: { status: "failed" } });
+  if (!count) return { message: "Already processed" };
   await failPayment(payment);
   recordPaymentOutcome(payment, false, `failed at SSLCommerz (${status || "no status"})`, { gatewayStatus: status });
   return { message: "Payment failed" };
 };
 
-export const initiateNagadPayment = async (userId: string, input: PurchaseInput) => {
-  const purchase = await resolvePurchase(userId, input);
-  const transactionId = `NG-${uuidv4().slice(0, 12).toUpperCase()}`;
-  await createPendingPayment(userId, purchase, "nagad", transactionId);
+// ---------------------------------------------------------------------------------------------
+// Manual payments: bKash, Nagad and Rocket. The customer sends the money to the number set in
+// Admin -> Payments and submits their number and transaction ID; an admin checks it and approves
+// or declines it.
+// ---------------------------------------------------------------------------------------------
 
+/** The current settings row of each manual method that has one (saving adds a row and retires the last). */
+export const getMethodConfigs = async (): Promise<Partial<Record<ManualMethod, PaymentConfig>>> => {
+  const rows = await prisma.paymentConfig.findMany({
+    where: { provider: { in: [...MANUAL_METHODS] }, isActive: true },
+    orderBy: { updatedAt: "asc" },
+  });
+  return Object.fromEntries(rows.map((row) => [row.provider, row]));
+};
+
+const isOpen = (config?: PaymentConfig): config is PaymentConfig & { number: string } => Boolean(config?.enabled && config.number?.trim());
+
+/** What checkout offers: the switched-on wallets with their numbers, and cards once SSLCommerz is set up. */
+export const getCheckoutMethods = async () => {
+  const [configs, ssl] = await Promise.all([getMethodConfigs(), integrations.sslcommerz()]);
   return {
-    transactionId,
-    message: "Nagad integration ready. Configure NAGAD_* env variables and implement checkout APIs.",
+    methods: MANUAL_METHODS.flatMap((method) => {
+      const config = configs[method];
+      return isOpen(config)
+        ? [{ method, name: METHOD_NAMES[method], number: config.number, accountType: config.accountType, instructions: config.instructions }]
+        : [];
+    }),
+    card: Boolean(ssl.storeId && ssl.storePass),
   };
+};
+
+/** Every manual method's settings for the admin page, set up or not. */
+export const getMethodSettings = async () => {
+  const configs = await getMethodConfigs();
+  return MANUAL_METHODS.map((method) => ({
+    method,
+    name: METHOD_NAMES[method],
+    number: configs[method]?.number ?? "",
+    accountType: configs[method]?.accountType ?? "personal",
+    instructions: configs[method]?.instructions ?? "",
+    enabled: isOpen(configs[method]),
+    updatedAt: configs[method]?.updatedAt ?? null,
+  }));
+};
+
+export const saveMethodSettings = async (method: ManualMethod, input: Record<string, unknown>, adminId: string) => {
+  const enabled = input.enabled !== false;
+  const number = normalizeWalletNumber(input.number);
+  // A method that is off may be saved without a number
+  if ((enabled || number) && !isWalletNumber(method, number)) {
+    throw new ApiError(400, `Enter your ${METHOD_NAMES[method]} number as 11 digits, like 017XXXXXXXX.`);
+  }
+  if (input.accountType !== undefined && !isAccountType(input.accountType)) {
+    throw new ApiError(400, `Account type must be ${ACCOUNT_TYPES.join(", ")}`);
+  }
+  const previous = (await getMethodConfigs())[method];
+  return prisma.$transaction(async (tx) => {
+    await tx.paymentConfig.updateMany({ where: { provider: method, isActive: true }, data: { isActive: false } });
+    return tx.paymentConfig.create({
+      data: {
+        provider: method,
+        number,
+        accountType: isAccountType(input.accountType) ? input.accountType : previous?.accountType ?? "personal",
+        instructions: typeof input.instructions === "string" ? input.instructions.trim().slice(0, 1000) : "",
+        enabled,
+        isActive: true,
+        updatedById: adminId,
+      },
+    });
+  });
+};
+
+const DUPLICATE_TRANSACTION = "This transaction ID has already been submitted. If it's yours, it is on your Billing page.";
+
+/** Records a payment the customer says they made, for an admin to review. */
+export const submitManualPayment = async (
+  userId: string,
+  method: ManualMethod,
+  details: { senderNumber: unknown; transactionId: unknown },
+  input: PurchaseInput
+) => {
+  const config = (await getMethodConfigs())[method];
+  if (!isOpen(config)) throw new ApiError(503, `${METHOD_NAMES[method]} payments aren't available right now. Please choose another method.`);
+
+  const senderNumber = normalizeWalletNumber(details.senderNumber);
+  const transactionId = normalizeTransactionId(details.transactionId);
+  const problem = manualPaymentProblem(method, { senderNumber, transactionId, ourNumber: config.number });
+  if (problem) throw new ApiError(400, problem);
+
+  if (await prisma.payment.findUnique({ where: { transactionId }, select: { id: true } })) {
+    throw new ApiError(409, DUPLICATE_TRANSACTION);
+  }
+  const purchase = await resolvePurchase(userId, input);
+  try {
+    return await createPendingPayment(
+      userId,
+      purchase,
+      method,
+      transactionId,
+      { sentTo: config.number, submittedAt: new Date().toISOString() },
+      senderNumber
+    );
+  } catch (error) {
+    // The same ID submitted twice at the same moment
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") throw new ApiError(409, DUPLICATE_TRANSACTION);
+    throw error;
+  }
+};
+
+/**
+ * An admin's decision. Approving gives what was bought exactly once: the status changes in one
+ * conditional update, so a second click or a second admin changes nothing. A declined payment can
+ * still be approved later (the money turned up); an approved one can't be declined.
+ */
+export const reviewPayment = async (
+  id: string,
+  decision: { status?: unknown; note?: unknown },
+  admin: { userId: string; email: string }
+) => {
+  const { status } = decision;
+  if (status !== "completed" && status !== "failed") throw new ApiError(400, "Status must be completed or failed");
+  const payment = await prisma.payment.findUnique({ where: { id }, include: { user: { select: { id: true, name: true, email: true } } } });
+  if (!payment) throw new ApiError(404, "Payment not found");
+
+  const approve = status === "completed";
+  const note = typeof decision.note === "string" ? decision.note.trim().slice(0, 1000) : "";
+  const { count } = await prisma.payment.updateMany({
+    where: { id, status: { in: approve ? ["pending", "failed", "cancelled"] : ["pending"] } },
+    data: {
+      status,
+      providerData: asJson({
+        ...((payment.providerData as Record<string, unknown> | null) ?? {}),
+        // The customer sees why a payment was declined; a note on an approved one is for admins
+        reviewNotes: approve ? note : "",
+        declineReason: approve ? "" : note,
+        reviewedBy: admin.userId,
+        reviewedByEmail: admin.email,
+        reviewedAt: new Date().toISOString(),
+      }),
+    },
+  });
+  if (!count) throw new ApiError(409, "This payment has already been reviewed. Reload the page to see its status.");
+
+  const method = METHOD_NAMES[payment.provider];
+  if (approve) {
+    // A declined payment's order was cancelled with it
+    if (payment.status !== "pending") await reopenOrdersForPayment(payment.id);
+    await completePayment(payment);
+  } else {
+    await failPayment(payment);
+    if (payment.user) {
+      notifyUser(payment.user, {
+        subject: "We couldn't confirm your payment",
+        heading: "We couldn't confirm your payment",
+        paragraphs: [
+          `We checked our ${method} account for ${payment.currency} ${payment.amount.toLocaleString("en-US")} with transaction ID ${payment.transactionId}, but couldn't confirm it.`,
+          ...(note ? [`Reason: ${note}`] : []),
+          "If you did send the money, check the transaction ID in your payment message and submit it again, or contact us with a screenshot.",
+        ],
+        link: { label: "Open billing", path: "/dashboard/billing" },
+      });
+    }
+  }
+  recordPaymentOutcome(payment, approve, `${approve ? "approved" : "declined"} by an admin (${method})`, {
+    reviewNotes: note || undefined,
+    reviewedBy: admin.email,
+  });
+  return prisma.payment.findUniqueOrThrow({ where: { id }, include: { user: { select: { id: true, name: true, email: true } } } });
+};
+
+/** Checkouts that were opened but have no payment behind them (a gateway page left, or the old Nagad placeholder). */
+export const UNPAID_CHECKOUT = [
+  { status: "pending", provider: "sslcommerz" },
+  { status: "pending", transactionId: { startsWith: PLACEHOLDER_PREFIX } },
+] satisfies Prisma.PaymentWhereInput[];
+
+/** What each payment was for, in words ("Premium 30-day pass", or the product's name). */
+export const paymentItemNames = async (payments: Array<Pick<Payment, "id" | "planSlug" | "billingCycle" | "productSlug">>) => {
+  const [products, plans] = await Promise.all([
+    prisma.product.findMany({ where: { slug: { in: payments.flatMap((p) => p.productSlug ?? []) } }, select: { slug: true, name: true } }),
+    prisma.subscriptionPlan.findMany({ select: { slug: true, name: true } }),
+  ]);
+  const names = new Map([...products, ...plans].map((row) => [row.slug, row.name]));
+  return new Map(
+    payments.map((p) => [
+      p.id,
+      p.productSlug
+        ? names.get(p.productSlug) ?? p.productSlug
+        : `${names.get(p.planSlug) ?? p.planSlug}${p.billingCycle ? ` ${PASS_LENGTHS[p.billingCycle]} pass` : ""}`,
+    ])
+  );
 };

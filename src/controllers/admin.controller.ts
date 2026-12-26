@@ -34,9 +34,10 @@ import { geminiKeyManager } from "../services/ai/gemini-key-manager.js";
 import { testGeminiKeys } from "../services/ai/gemini.client.js";
 import { uploadBuffer } from "../services/cloudinary.service.js";
 import { normalizeLanguage } from "../utils/language.js";
-import { completePayment, failPayment } from "../services/payment.service.js";
+import { getMethodSettings, paymentItemNames, reviewPayment, saveMethodSettings, UNPAID_CHECKOUT } from "../services/payment.service.js";
+import { isManualMethod, MANUAL_METHODS, METHOD_NAMES, PLACEHOLDER_PREFIX } from "../services/manualPayment.js";
 import { findActiveBkashConfig } from "./payment.controller.js";
-import { ACTIVITY_TYPES, isActivityType, recordActivity, recordPaymentOutcome } from "../services/activity.service.js";
+import { ACTIVITY_TYPES, isActivityType, recordActivity } from "../services/activity.service.js";
 import { sendTestEmail } from "../services/email.service.js";
 
 const parseBlogTags = (value: unknown): string[] => {
@@ -249,104 +250,126 @@ export const deleteUser = asyncHandler(async (req: AuthRequest, res: Response) =
   res.json({ success: true, message: "User deleted" });
 });
 
+/**
+ * The tabs of Admin -> Payments. "review" is money a customer says they sent; "unfinished" is a
+ * checkout that was opened but has no payment behind it.
+ */
+const PAYMENT_VIEWS = {
+  review: { status: "pending", provider: { in: [...MANUAL_METHODS] }, NOT: { transactionId: { startsWith: PLACEHOLDER_PREFIX } } },
+  completed: { status: "completed" },
+  failed: { status: "failed" },
+  unfinished: { OR: [{ status: "cancelled" }, ...UNPAID_CHECKOUT] },
+  all: {},
+} satisfies Record<string, Prisma.PaymentWhereInput>;
+type PaymentView = keyof typeof PAYMENT_VIEWS;
+
+const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+/** The start of a day in Bangladesh (UTC+6, no daylight saving), `plusDays` later. */
+const bdDayStart = (day: unknown, plusDays = 0): Date | undefined => {
+  if (typeof day !== "string" || !DAY_PATTERN.test(day)) return undefined;
+  const start = new Date(`${day}T00:00:00+06:00`);
+  return Number.isNaN(start.getTime()) ? undefined : new Date(start.getTime() + plusDays * 24 * 60 * 60 * 1000);
+};
+
+/** Every customer's payments, by any method: filtered, searched and paged, with totals for the same filters. */
 export const getPayments = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = 20;
-  const [payments, total] = await Promise.all([
+  const page = Math.max(1, Math.trunc(Number(req.query.page)) || 1);
+  const limit = Math.min(100, Math.max(1, Math.trunc(Number(req.query.limit)) || 20));
+  const view: PaymentView =
+    typeof req.query.view === "string" && Object.hasOwn(PAYMENT_VIEWS, req.query.view) ? (req.query.view as PaymentView) : "all";
+  const provider = typeof req.query.provider === "string" && Object.hasOwn(METHOD_NAMES, req.query.provider) ? req.query.provider : undefined;
+  const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 100) : "";
+  const from = bdDayStart(req.query.from);
+  const until = bdDayStart(req.query.to, 1);
+
+  const filters: Prisma.PaymentWhereInput = {
+    ...(provider && { provider: provider as Prisma.PaymentWhereInput["provider"] }),
+    ...((from || until) && { createdAt: { ...(from && { gte: from }), ...(until && { lt: until }) } }),
+    ...(search && {
+      OR: [
+        { transactionId: { contains: search } },
+        { senderNumber: { contains: search.replace(/[\s-]/g, "").replace(/^\+?88(?=0)/, "") || search } },
+        { user: { OR: [{ name: { contains: search } }, { email: { contains: search } }] } },
+      ],
+    }),
+  };
+  const inView = (name: PaymentView): Prisma.PaymentWhereInput => ({ AND: [filters, PAYMENT_VIEWS[name]] });
+
+  const [payments, review, failed, unfinished, all, received, awaitingReview] = await Promise.all([
     prisma.payment.findMany({
+      where: inView(view),
       include: { user: payerSelect },
-      orderBy: { createdAt: "desc" },
+      // Oldest first while reviewing, so nobody waits longest unseen
+      orderBy: { createdAt: view === "review" ? "asc" : "desc" },
       skip: (page - 1) * limit,
       take: limit,
     }),
-    prisma.payment.count(),
+    prisma.payment.count({ where: inView("review") }),
+    prisma.payment.count({ where: inView("failed") }),
+    prisma.payment.count({ where: inView("unfinished") }),
+    prisma.payment.count({ where: inView("all") }),
+    prisma.payment.groupBy({ by: ["provider"], where: inView("completed"), _sum: { amount: true }, _count: true }),
+    // For the menu badge: every payment waiting, whatever the filters
+    prisma.payment.count({ where: PAYMENT_VIEWS.review }),
   ]);
-  res.json({ success: true, data: { payments: payments.map(serializePayment), total, page } });
+  const completed = received.reduce((sum, row) => sum + row._count, 0);
+  const counts: Record<PaymentView, number> = { review, completed, failed, unfinished, all };
+  const names = await paymentItemNames(payments);
+
+  res.json({
+    success: true,
+    data: {
+      payments: payments.map((payment) => ({ ...serializePayment(payment), item: names.get(payment.id) ?? payment.planSlug })),
+      total: counts[view],
+      page,
+      pages: Math.max(1, Math.ceil(counts[view] / limit)),
+      counts,
+      received: {
+        amount: received.reduce((sum, row) => sum + (row._sum.amount ?? 0), 0),
+        count: completed,
+        byProvider: received.map((row) => ({ provider: row.provider, amount: row._sum.amount ?? 0, count: row._count })),
+      },
+      awaitingReview,
+    },
+  });
 });
 
+export const updatePayment = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const body = (req.body ?? {}) as { status?: unknown; note?: unknown; reviewNotes?: unknown };
+  const payment = await reviewPayment(String(req.params.id), { status: body.status, note: body.note ?? body.reviewNotes }, req.user!);
+  res.json({ success: true, data: serializePayment(payment) });
+});
+
+export const getPaymentMethods = asyncHandler(async (_req: AuthRequest, res: Response) => {
+  res.json({ success: true, data: await getMethodSettings() });
+});
+
+export const updatePaymentMethod = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const { method } = req.params;
+  if (!isManualMethod(method)) throw new ApiError(404, "Unknown payment method");
+  await saveMethodSettings(method, (req.body ?? {}) as Record<string, unknown>, req.user!.userId);
+  res.json({ success: true, data: await getMethodSettings() });
+});
+
+// The admin bKash page of earlier client builds; Admin -> Payments uses the handlers above
 export const getBkashConfig = asyncHandler(async (_req: AuthRequest, res: Response) => {
   res.json({ success: true, data: serializePaymentConfig(await findActiveBkashConfig()) });
 });
 
 export const updateBkashConfig = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const { number, instructions } = req.body as { number?: string; instructions?: string };
-
-  if (!number || !String(number).trim()) {
-    throw new ApiError(400, "BKash number is required");
-  }
-
-  const config = await prisma.$transaction(async (tx) => {
-    await tx.paymentConfig.updateMany({ where: { provider: "bkash", isActive: true }, data: { isActive: false } });
-    return tx.paymentConfig.create({
-      data: {
-        provider: "bkash",
-        number: String(number).trim(),
-        instructions: instructions ? String(instructions).trim() : "",
-        updatedById: req.user!.userId,
-        isActive: true,
-      },
-    });
-  });
-
-  res.json({ success: true, data: serializePaymentConfig(config) });
+  const { number, instructions } = (req.body ?? {}) as Record<string, unknown>;
+  res.json({ success: true, data: serializePaymentConfig(await saveMethodSettings("bkash", { number, instructions }, req.user!.userId)) });
 });
-
-const PAYMENT_STATUSES: readonly string[] = ["pending", "completed", "failed", "cancelled", "refunded"];
 
 export const getBkashPayments = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const status = typeof req.query.status === "string" ? req.query.status : "all";
-  if (status !== "all" && !PAYMENT_STATUSES.includes(status)) {
-    res.json({ success: true, data: { payments: [] } });
-    return;
-  }
+  const status = req.query.status === "pending" || req.query.status === "completed" || req.query.status === "failed" ? req.query.status : undefined;
   const payments = await prisma.payment.findMany({
-    where: { provider: "bkash", ...(status !== "all" && { status: status as Prisma.PaymentWhereInput["status"] }) },
+    where: { provider: "bkash", status },
     include: { user: payerSelect },
     orderBy: { createdAt: "desc" },
+    take: 200,
   });
-
   res.json({ success: true, data: { payments: payments.map(serializePayment) } });
-});
-
-export const reviewBkashPayment = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const { status, reviewNotes } = req.body as {
-    status?: "completed" | "failed";
-    reviewNotes?: string;
-  };
-
-  if (!status || !["completed", "failed"].includes(status)) {
-    throw new ApiError(400, "Status must be completed or failed");
-  }
-
-  const existing = await prisma.payment.findUnique({ where: { id: String(req.params.id) } });
-  if (!existing) throw new ApiError(404, "Payment not found");
-
-  const payment = await prisma.payment.update({
-    where: { id: existing.id },
-    data: {
-      status,
-      providerData: asJson({
-        ...((existing.providerData as Record<string, unknown> | null) || {}),
-        reviewNotes: reviewNotes || "",
-        reviewedBy: req.user!.userId,
-        reviewedAt: new Date().toISOString(),
-      }),
-    },
-  });
-
-  if (status === "completed") {
-    await completePayment(payment);
-  } else {
-    await failPayment(payment);
-  }
-  recordPaymentOutcome(
-    payment,
-    status === "completed",
-    status === "completed" ? "approved by an admin (bKash)" : "rejected by an admin (bKash)",
-    { reviewNotes: reviewNotes || undefined, reviewedBy: req.user!.email }
-  );
-
-  res.json({ success: true, data: serializePayment(payment) });
 });
 
 /** Coupon columns from a validated create/update body (codes are stored upper-case) */

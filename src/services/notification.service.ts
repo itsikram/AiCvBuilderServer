@@ -3,6 +3,7 @@ import { prisma } from "../config/database.js";
 import { config } from "../config/index.js";
 import { escapeHtml, sendEmail } from "./email.service.js";
 import { recordActivity } from "./activity.service.js";
+import { isManualMethod, METHOD_NAMES } from "./manualPayment.js";
 import { getBoolSetting, getSetting, getSettingOrDefault } from "./settings.service.js";
 
 // Emails to the site's admins when someone signs up, asks to buy Premium or creates a CV
@@ -23,7 +24,7 @@ interface Notice {
   heading: string;
   intro?: string;
   rows: Array<[label: string, value: string | number | null | undefined]>;
-  /** A button to the admin page that deals with this, e.g. /admin/bkash-payments */
+  /** A button to the admin page that deals with this, e.g. /admin/payments */
   link?: { label: string; path: string };
 }
 
@@ -152,10 +153,8 @@ export const announceCvCreated = (
   });
 };
 
-const PROVIDERS: Record<string, string> = { sslcommerz: "SSLCommerz (card / mobile banking)", bkash: "bKash (manual)", nagad: "Nagad" };
-
 /**
- * A new purchase request (a bKash payment to review, or a checkout started): logs it and
+ * A new purchase request (a bKash, Nagad or Rocket payment to review, or a checkout started): logs it and
  * emails the admins. Looks the payment up by its transaction ID, so callers need nothing else.
  */
 export const announcePurchaseRequest = (req: Request, transactionId: string): void => {
@@ -172,9 +171,8 @@ export const announcePurchaseRequest = (req: Request, transactionId: string): vo
     const passLength = payment.billingCycle ? { weekly: "7-day", monthly: "30-day", yearly: "1-year" }[payment.billingCycle] : "";
     const planName = product?.name ?? (plan ? `${plan.name} ${passLength} pass` : payment.planSlug);
     const amount = `${payment.currency} ${payment.amount.toLocaleString("en-US")}`;
-    const provider = PROVIDERS[payment.provider] ?? payment.provider;
-    const manual = payment.provider === "bkash";
-    const sentFrom = (payment.providerData as { submittedBkashNumber?: string } | null)?.submittedBkashNumber;
+    const provider = METHOD_NAMES[payment.provider];
+    const manual = isManualMethod(payment.provider);
 
     recordActivity({
       userId: payment.userId,
@@ -196,10 +194,10 @@ export const announcePurchaseRequest = (req: Request, transactionId: string): vo
 
     const who = payment.user?.name ?? "a deleted user";
     notifyAdmins("purchaseRequest", {
-      subject: manual ? `bKash payment to review: ${amount} from ${who}` : `Premium checkout started: ${amount} by ${who}`,
-      heading: manual ? "A bKash payment is waiting for your review" : "A user started a Premium checkout",
+      subject: manual ? `${provider} payment to review: ${amount} from ${who}` : `Premium checkout started: ${amount} by ${who}`,
+      heading: manual ? `A ${provider} payment is waiting for your review` : "A user started a Premium checkout",
       intro: manual
-        ? "Check that this transaction ID arrived in your bKash account, then approve or reject it."
+        ? `Check that this transaction ID and amount arrived in your ${provider} account, then approve or decline it.`
         : "The gateway confirms the payment separately; this only means the checkout was opened.",
       rows: [
         ["User", payment.user?.name],
@@ -209,11 +207,11 @@ export const announcePurchaseRequest = (req: Request, transactionId: string): vo
         ["Coupon", payment.couponCode],
         ["Payment method", provider],
         ["Transaction ID", payment.transactionId],
-        ["Sent from (bKash)", sentFrom],
+        ["Paid from", payment.senderNumber],
         ["Time", bdTime(payment.createdAt)],
       ],
       link: manual
-        ? { label: "Review bKash payments", path: "/admin/bkash-payments" }
+        ? { label: "Review payments", path: "/admin/payments" }
         : payment.userId
           ? activityLink(payment.userId)
           : undefined,

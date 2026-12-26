@@ -4,16 +4,17 @@ import { AuthRequest } from "../middleware/auth.middleware.js";
 import {
   initiateSSLCommerzPayment,
   handleSSLCommerzIPN,
-  initiateNagadPayment,
   calculatePrice,
-  createPendingPayment,
+  getCheckoutMethods,
   isPassCycle,
-  resolvePurchase,
+  paymentItemNames,
+  submitManualPayment,
+  UNPAID_CHECKOUT,
   type PurchaseInput,
 } from "../services/payment.service.js";
+import { isManualMethod, METHOD_NAMES, type ManualMethod } from "../services/manualPayment.js";
 import { prisma } from "../config/database.js";
-import { asJson } from "../models/Resume.js";
-import { serializeOrder, serializePayment, serializePaymentConfig, serializePlan, serializeProduct } from "../models/serializers.js";
+import { serializeMyPayment, serializeOrder, serializePaymentConfig, serializePlan, serializeProduct } from "../models/serializers.js";
 import { ApiError } from "../utils/ApiError.js";
 import { apiOriginOf } from "../utils/requestOrigin.js";
 import { announcePurchaseRequest } from "../services/notification.service.js";
@@ -23,12 +24,9 @@ import { redeemAccessCode } from "../services/rewards.service.js";
 import { recordActivity } from "../services/activity.service.js";
 import { subscriptionOf } from "../models/User.js";
 
-const normalizeBkashNumber = (value?: string | null) =>
-  (value || "").trim().replace(/\s+/g, "").replace(/^\+?880/, "0");
-
-/** The bKash number currently shown on the Billing page */
+/** The bKash number currently shown at checkout */
 export const findActiveBkashConfig = () =>
-  prisma.paymentConfig.findFirst({ where: { provider: "bkash", isActive: true }, orderBy: { updatedAt: "desc" } });
+  prisma.paymentConfig.findFirst({ where: { provider: "bkash", isActive: true, enabled: true }, orderBy: { updatedAt: "desc" } });
 
 export const getPlans = asyncHandler(async (_req: AuthRequest, res: Response) => {
   const plans = await prisma.subscriptionPlan.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
@@ -67,54 +65,47 @@ export const getBkashConfig = asyncHandler(async (_req: AuthRequest, res: Respon
   res.json({ success: true, data: serializePaymentConfig(await findActiveBkashConfig()) });
 });
 
-export const payWithBkash = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const { bkashNumber, transactionId } = (req.body ?? {}) as { bkashNumber?: string; transactionId?: string };
+/** Payment methods offered at checkout, with the numbers to pay to. */
+export const getMethods = asyncHandler(async (_req: AuthRequest, res: Response) => {
+  res.json({ success: true, data: await getCheckoutMethods() });
+});
 
-  if (!bkashNumber || !transactionId) {
-    throw new ApiError(400, "Please provide the BKash number and transaction ID");
-  }
-
-  const config = await findActiveBkashConfig();
-  if (!config) {
-    throw new ApiError(503, "BKash number is not configured by admin yet");
-  }
-
-  const normalizedSubmitted = normalizeBkashNumber(bkashNumber);
-  const normalizedConfigured = normalizeBkashNumber(config.number);
-
-  if (normalizedSubmitted !== normalizedConfigured) {
-    throw new ApiError(400, "Please send the payment to the BKash number shown on the Billing page");
-  }
-
-  const trxId = String(transactionId).trim();
-  if (await prisma.payment.findUnique({ where: { transactionId: trxId }, select: { id: true } })) {
-    throw new ApiError(409, "This transaction ID has already been submitted.");
-  }
-
-  const purchase = await resolvePurchase(req.user!.userId, purchaseInput(req.body ?? {}));
-  const payment = await createPendingPayment(req.user!.userId, purchase, "bkash", trxId, {
-    submittedBkashNumber: normalizedSubmitted,
-    submittedAt: new Date().toISOString(),
-  });
-
+const submitManual = async (req: AuthRequest, res: Response, method: ManualMethod, senderNumber: unknown) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const payment = await submitManualPayment(
+    req.user!.userId,
+    method,
+    { senderNumber, transactionId: body.transactionId },
+    purchaseInput(body)
+  );
   announcePurchaseRequest(req, payment.transactionId);
-
   res.json({
     success: true,
     data: {
-      message: "Your BKash payment has been submitted for admin review.",
+      message: `Your ${METHOD_NAMES[method]} payment has been submitted. We'll email you once it's checked.`,
       paymentId: payment.id,
       transactionId: payment.transactionId,
       amount: payment.amount,
       status: payment.status,
     },
   });
+};
+
+/** A bKash, Nagad or Rocket payment the customer has sent, for an admin to check. */
+export const payManually = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const { method, senderNumber } = (req.body ?? {}) as Record<string, unknown>;
+  if (!isManualMethod(method)) throw new ApiError(400, "Choose bKash, Nagad or Rocket");
+  await submitManual(req, res, method, senderNumber);
 });
 
-export const payWithNagad = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const result = await initiateNagadPayment(req.user!.userId, purchaseInput(req.body ?? {}));
-  announcePurchaseRequest(req, result.transactionId);
-  res.json({ success: true, data: result });
+/** For checkout pages loaded before POST /payments/manual existed. */
+export const payWithBkash = asyncHandler(async (req: AuthRequest, res: Response) => {
+  await submitManual(req, res, "bkash", req.body?.bkashNumber);
+});
+
+/** The old Nagad button sent no payment details, so there is nothing to record. */
+export const payWithNagad = asyncHandler(async (_req: AuthRequest, _res: Response) => {
+  throw new ApiError(409, "Nagad payment has been updated. Please reload this page to pay with Nagad.");
 });
 
 const currentUser = async (req: AuthRequest) => {
@@ -148,11 +139,12 @@ export const startFreeTrial = asyncHandler(async (req: AuthRequest, res: Respons
 
 export const getPaymentHistory = asyncHandler(async (req: AuthRequest, res: Response) => {
   const payments = await prisma.payment.findMany({
-    where: { userId: req.user!.userId },
+    where: { userId: req.user!.userId, NOT: { OR: UNPAID_CHECKOUT } },
     orderBy: { createdAt: "desc" },
     take: 20,
   });
-  res.json({ success: true, data: payments.map(serializePayment) });
+  const names = await paymentItemNames(payments);
+  res.json({ success: true, data: payments.map((payment) => serializeMyPayment(payment, names.get(payment.id) ?? payment.planSlug)) });
 });
 
 /** One-time products on sale (credit packs, and services an admin has switched on). */

@@ -162,7 +162,7 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     group: "notifications",
     label: "Purchase request",
     type: "boolean",
-    help: "A bKash payment to review, or a Premium checkout started",
+    help: "A bKash, Nagad or Rocket payment to review, or a checkout started",
     envFallback: false,
     default: "true",
   },

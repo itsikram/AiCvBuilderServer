@@ -75,11 +75,16 @@ router.delete("/users/:id", byId, adminController.deleteUser);
 // Every user's CVs
 router.get("/resumes", adminResumesController.listResumes);
 router.get("/resumes/:id", byId, adminResumesController.getResume);
+// Every customer's payments, and the numbers they pay to
 router.get("/payments", adminController.getPayments);
+router.patch("/payments/:id", byId, adminController.updatePayment);
+router.get("/payment-methods", adminController.getPaymentMethods);
+router.put("/payment-methods/:method", adminController.updatePaymentMethod);
+// Kept for admin pages loaded before the routes above existed
 router.get("/bkash/config", adminController.getBkashConfig);
 router.put("/bkash/config", adminController.updateBkashConfig);
 router.get("/bkash/payments", adminController.getBkashPayments);
-router.patch("/bkash/payments/:id", adminController.reviewBkashPayment);
+router.patch("/bkash/payments/:id", byId, adminController.updatePayment);
 router.get("/coupons", adminController.getCoupons);
 router.post("/coupons", validate(createCouponSchema), adminController.createCoupon);
 router.patch("/coupons/:id", byId, validate(updateCouponSchema), adminController.updateCoupon);
