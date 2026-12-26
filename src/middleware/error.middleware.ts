@@ -4,6 +4,13 @@ import multer from "multer";
 import { config } from "../config/index.js";
 import { Prisma } from "../generated/prisma/client.js";
 
+/**
+ * On GoDaddy the API sits behind a Cloudflare proxy. A 502 from here reached the browser without our
+ * message or CORS headers (seen 2026-12-26), as if the proxy had sent its own error page, so the site
+ * could only show a generic failure. Gateway errors therefore go out as 503.
+ */
+const visibleStatus = (status: number) => (status === 502 || status === 504 ? 503 : status);
+
 export const errorHandler = (
   err: Error | ApiError,
   _req: Request,
@@ -11,7 +18,7 @@ export const errorHandler = (
   _next: NextFunction
 ): void => {
   if (err instanceof ApiError) {
-    res.status(err.statusCode).json({
+    res.status(visibleStatus(err.statusCode)).json({
       success: false,
       message: err.message,
       errors: err.errors,
