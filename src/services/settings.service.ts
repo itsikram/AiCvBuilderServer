@@ -44,6 +44,8 @@ export interface SettingDefinition {
 // domain has no MX records (checked 2026-12-24), so contact-form emails to it would not arrive.
 const SUPPORT_ADDRESS = "mdikram295@gmail.com";
 
+const DEFAULT_EMAIL_FROM = "AI CV Builder BD <noreply@aicvbuilderbd.online>";
+
 /** A plan's limit as set in Admin -> Plans, else the built-in value. */
 const planLimit = (slug: "free" | "premium", field: "maxResumes" | "maxAiRequests") => async () => {
   try {
@@ -79,8 +81,8 @@ export const SETTING_GROUPS = [
     description:
       "Shows the Google searches that bring visitors in Admin -> SEO & keywords. Create a service account in Google Cloud, add its email as a user of your Search Console property, and paste its JSON key here.",
   },
-  { id: "email", title: "Email (SMTP)", description: "Used for verification, password-reset and admin notification emails." },
-  { id: "notifications", title: "Admin notifications", description: "Emails to admins when someone signs up, asks to buy Premium or creates a CV. Sent with the Email (SMTP) settings above." },
+  { id: "email", title: "Email", description: "Used for verification, password-reset and admin notification emails. Sent through Gmail (or another SMTP server) or through Resend." },
+  { id: "notifications", title: "Admin notifications", description: "Emails to admins when someone signs up, asks to buy Premium or creates a CV. Sent with the Email settings." },
   { id: "storage", title: "Cloudinary", description: "Profile photos, blog covers and uploaded CV files." },
   { id: "payments", title: "SSLCommerz", description: "Card and mobile banking checkout." },
   { id: "pdf", title: "PDF import", description: "Optional pdftxt.dev fallback for hard-to-read PDFs." },
@@ -141,11 +143,14 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     placeholder: '{"type": "service_account", ...}',
   },
 
-  { key: "SMTP_HOST", group: "email", label: "SMTP host", type: "text", help: "\"localhost\" (port 25, no username) sends through the hosting's own mail server, as GoDaddy/cPanel shared hosting requires. Any other host also needs a username", default: "smtp.gmail.com" },
-  { key: "SMTP_PORT", group: "email", label: "SMTP port", type: "number", help: "25 for localhost, otherwise 587 (STARTTLS) or 465 (SSL)", default: "587" },
-  { key: "SMTP_USER", group: "email", label: "SMTP username", type: "text", placeholder: "noreply@aicvbuilderbd.online", help: "Leave empty for localhost" },
-  { key: "SMTP_PASS", group: "email", label: "SMTP password", type: "secret" },
-  { key: "EMAIL_FROM", group: "email", label: "From address", type: "text", default: "AI CV Builder BD <noreply@aicvbuilderbd.online>" },
+  { key: "EMAIL_PROVIDER", group: "email", label: "Send with", type: "text", placeholder: "smtp", help: "\"smtp\" or \"resend\". Empty: Resend when it has an API key, otherwise SMTP" },
+  { key: "SMTP_HOST", group: "email", label: "SMTP host", type: "text", help: "smtp.gmail.com for Gmail. \"localhost\" (port 25, no username) is for cPanel hosting, which has its own mail server", default: "smtp.gmail.com" },
+  { key: "SMTP_PORT", group: "email", label: "SMTP port", type: "number", help: "587 or 465: if one can't be reached the other is tried. 25 for localhost", default: "587" },
+  { key: "SMTP_USER", group: "email", label: "SMTP username", type: "text", placeholder: "you@gmail.com", help: "For Gmail, the full Gmail address. Leave empty for localhost" },
+  { key: "SMTP_PASS", group: "email", label: "SMTP password", type: "secret", help: "For Gmail, an App Password (Google Account -> Security -> 2-Step Verification), not the account's own password" },
+  { key: "EMAIL_FROM", group: "email", label: "From address", type: "text", help: "Gmail always sends from the SMTP username's address. Until this is saved, that address is used", default: DEFAULT_EMAIL_FROM },
+  { key: "RESEND_API_KEY", group: "email", label: "Resend API key", type: "secret", help: "Only needed to send with Resend" },
+  { key: "RESEND_FROM", group: "email", label: "Resend from address", type: "text", placeholder: "noreply@aicvbuilderbd.online", help: "Must be on a domain verified in Resend. Empty uses the From address" },
 
   {
     key: "ADMIN_NOTIFICATION_EMAILS",
@@ -196,7 +201,7 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     group: "features",
     label: "Free trial needs a verified email",
     type: "boolean",
-    help: "Stops people starting many trials with made-up addresses. Turn on only once verification emails are delivered (Email (SMTP)). The trial length is set in Admin -> Plans",
+    help: "Stops people starting many trials with made-up addresses. Turn on only once verification emails are delivered (Email). The trial length is set in Admin -> Plans",
     envFallback: false,
     default: "false",
   },
@@ -336,11 +341,15 @@ export const integrations = {
     clientId: (await getSetting("GOOGLE_CLIENT_ID")) || "",
   }),
   email: async () => ({
+    provider: (await getSetting("EMAIL_PROVIDER")) || "",
+    resendApiKey: (await getSetting("RESEND_API_KEY")) || "",
+    resendFrom: (await getSetting("RESEND_FROM")) || "",
     host: (await getSetting("SMTP_HOST")) || "",
     port: await getIntSetting("SMTP_PORT", 587),
     user: (await getSetting("SMTP_USER")) || "",
     pass: (await getSetting("SMTP_PASS")) || "",
-    from: (await getSetting("EMAIL_FROM")) || "AI CV Builder BD <noreply@aicvbuilderbd.online>",
+    from: (await getSetting("EMAIL_FROM")) || DEFAULT_EMAIL_FROM,
+    fromIsSet: (await settingSource("EMAIL_FROM")) !== "default",
   }),
   cloudinary: async () => ({
     cloudName: (await getSetting("CLOUDINARY_CLOUD_NAME")) || "",

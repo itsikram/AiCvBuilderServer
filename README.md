@@ -53,7 +53,7 @@ API for a bilingual (Bangla/English) CV builder for the Bangladesh job market: C
 | AI | Google Gemini 2.5 Flash |
 | Auth | JWT + Google OAuth |
 | Payments | bKash, Nagad, Rocket (manual review), SSLCommerz (optional) |
-| Email | Nodemailer |
+| Email | Gmail/SMTP (Nodemailer) or Resend |
 | Files | Cloudinary |
 | PDF | PDFKit |
 | Security | Helmet, rate limiting, Zod validation, parameterized queries (Prisma) |
