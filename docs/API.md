@@ -381,8 +381,8 @@ outcomes and admin plan changes. `type` is one of the `types` the response lists
 ```json
 { "to": "optional@example.com" }
 ```
-Sends a test email with the saved SMTP settings to `to`, or to the signed-in admin. 400 when SMTP
-isn't set up, 502 with the SMTP server's error when sending fails.
+Sends a test email with the saved Email settings to `to`, or to the signed-in admin. 400 when email
+isn't set up, 502 with the mail server's error (each SMTP port tried, or Resend's) when sending fails.
 
 ### Admin notification emails
 Admins are emailed (in the background, never delaying the request) when a user signs up, submits a

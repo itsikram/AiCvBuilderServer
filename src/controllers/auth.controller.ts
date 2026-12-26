@@ -136,8 +136,8 @@ export const register = asyncHandler(async (req: AuthRequest, res: Response) => 
 
   await countReferral(referredById);
   announceNewUser(req, user, "email", Boolean(referredById));
-  // The account already exists, so a failed email must not turn sign-up into an error
-  await sendVerificationEmail(email, name, verificationToken).catch(() => undefined);
+  // The account already exists, so a slow or failed email must not hold up or fail the sign-up
+  void sendVerificationEmail(email, name, verificationToken).catch(() => undefined);
   await trackEvent("newUsers");
 
   await sendTokens(res, user);
