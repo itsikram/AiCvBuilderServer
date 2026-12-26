@@ -55,7 +55,8 @@ export const sendTestEmail = async (to: string, requestedBy: string) => {
     });
     return { to, ...delivery };
   } catch (error) {
-    throw new ApiError(502, `The test email could not be sent with ${provider}. ${(error as Error).message}`);
+    // 422: the saved settings don't work, and proxies leave 4xx replies alone
+    throw new ApiError(422, `The test email could not be sent with ${provider}. ${(error as Error).message}`);
   }
 };
 
