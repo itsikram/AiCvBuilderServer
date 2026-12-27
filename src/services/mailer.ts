@@ -155,10 +155,35 @@ const connect = async (settings: MailSettings): Promise<Connection> => {
 // The connection setup that last worked, reused until the settings change or a send fails
 let current: { key: string; connection: Promise<Connection> } | null = null;
 
+const connectionKey = (settings: MailSettings) => JSON.stringify([settings.host, settings.port, settings.user, settings.pass]);
+
 const connectionFor = (settings: MailSettings): Promise<Connection> => {
-  const key = JSON.stringify([settings.host, settings.port, settings.user, settings.pass]);
+  const key = connectionKey(settings);
   if (current?.key !== key) current = { key, connection: connect(settings) };
   return current.connection;
+};
+
+// A blocked port takes up to 20 seconds to fail, so the answer is remembered for a while
+const RETRY_AFTER_MS = 5 * 60 * 1000;
+let unreachable: { key: string; at: number } | null = null;
+
+/** Whether email can go out now: the settings are complete and the SMTP server accepts the login. */
+export const mailWorks = async (settings: MailSettings): Promise<boolean> => {
+  if (missingMailSetup(settings)) return false;
+  if (mailProvider(settings) === "resend") return true;
+  const key = connectionKey(settings);
+  if (unreachable?.key === key && Date.now() - unreachable.at < RETRY_AFTER_MS) return false;
+  const pending = connectionFor(settings);
+  try {
+    await pending;
+    unreachable = null;
+    return true;
+  } catch (error) {
+    if (current?.connection === pending) current = null;
+    unreachable = { key, at: Date.now() };
+    console.error(`Email can't be sent: ${(error as Error).message}`);
+    return false;
+  }
 };
 
 const sendViaSmtp = async (settings: MailSettings, mail: Mail): Promise<Delivery> => {
@@ -166,6 +191,7 @@ const sendViaSmtp = async (settings: MailSettings, mail: Mail): Promise<Delivery
   const pending = connectionFor(settings);
   try {
     const { transport, port } = await pending;
+    unreachable = null;
     await transport.sendMail({ from, ...mail });
     return { host: settings.host, port, from };
   } catch (error) {

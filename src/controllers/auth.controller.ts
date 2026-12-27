@@ -8,7 +8,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { ApiError } from "../utils/ApiError.js";
 import { generateAccessToken, generateRefreshToken } from "../utils/tokens.js";
 import { AuthRequest } from "../middleware/auth.middleware.js";
-import { sendVerificationEmail, sendPasswordResetEmail } from "../services/email.service.js";
+import { emailWorks, sendVerificationEmail, sendPasswordResetEmail } from "../services/email.service.js";
 import { trackEvent } from "../services/analytics.service.js";
 import { recordActivity } from "../services/activity.service.js";
 import { announceNewUser } from "../services/notification.service.js";
@@ -294,7 +294,11 @@ export const verifyEmail = asyncHandler(async (req: AuthRequest, res: Response) 
   res.json({ success: true, message: "Email verified successfully" });
 });
 
+const RESET_EMAIL_FAILED = "We couldn't send the reset email right now. Please try again later.";
+
 export const forgotPassword = asyncHandler(async (req: AuthRequest, res: Response) => {
+  // The same answer for every address, before looking one up
+  if (!(await emailWorks())) throw new ApiError(503, RESET_EMAIL_FAILED);
   const email = normalizeEmail(req.body.email);
   const user = await prisma.user.findUnique({ where: { email } });
   if (!user) {
@@ -313,7 +317,7 @@ export const forgotPassword = asyncHandler(async (req: AuthRequest, res: Respons
   try {
     await sendPasswordResetEmail(email, user.name, resetToken);
   } catch {
-    throw new ApiError(503, "We couldn't send the reset email right now. Please try again later.");
+    throw new ApiError(503, RESET_EMAIL_FAILED);
   }
 
   res.json({ success: true, message: "If email exists, reset link sent" });

@@ -14,7 +14,7 @@ import {
 } from "../services/payment.service.js";
 import { isManualMethod, METHOD_NAMES, type ManualMethod } from "../services/manualPayment.js";
 import { prisma } from "../config/database.js";
-import { serializeMyPayment, serializeOrder, serializePaymentConfig, serializePlan, serializeProduct } from "../models/serializers.js";
+import { askedAmount, serializeMyPayment, serializeOrder, serializePaymentConfig, serializePlan, serializeProduct } from "../models/serializers.js";
 import { ApiError } from "../utils/ApiError.js";
 import { apiOriginOf } from "../utils/requestOrigin.js";
 import { announcePurchaseRequest } from "../services/notification.service.js";
@@ -75,17 +75,17 @@ const submitManual = async (req: AuthRequest, res: Response, method: ManualMetho
   const payment = await submitManualPayment(
     req.user!.userId,
     method,
-    { senderNumber, transactionId: body.transactionId },
+    { senderNumber, transactionId: body.transactionId, shownAmount: body.shownAmount },
     purchaseInput(body)
   );
   announcePurchaseRequest(req, payment.transactionId);
   res.json({
     success: true,
     data: {
-      message: `Your ${METHOD_NAMES[method]} payment has been submitted. We'll email you once it's checked.`,
+      message: `Your ${METHOD_NAMES[method]} payment has been submitted. Follow it on your Billing page.`,
       paymentId: payment.id,
       transactionId: payment.transactionId,
-      amount: payment.amount,
+      amount: askedAmount(payment),
       status: payment.status,
     },
   });
@@ -157,11 +157,13 @@ export const getProducts = asyncHandler(async (_req: AuthRequest, res: Response)
 export const getMyOrders = asyncHandler(async (req: AuthRequest, res: Response) => {
   const orders = await prisma.order.findMany({
     where: { userId: req.user!.userId },
-    include: { product: true },
+    include: { product: true, payment: true },
     orderBy: { createdAt: "desc" },
     take: 50,
   });
-  res.json({ success: true, data: orders.map(serializeOrder) });
+  // The amount they were asked for, as in their payments. The payment itself holds admin notes, so it isn't sent.
+  const mine = orders.map(({ payment, ...order }) => serializeOrder({ ...order, amount: payment ? askedAmount(payment) : order.amount }));
+  res.json({ success: true, data: mine });
 });
 
 /** Redeems an organisation's access code for Premium days. */

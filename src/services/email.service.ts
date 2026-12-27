@@ -1,10 +1,13 @@
 import { config } from "../config/index.js";
 import { integrations } from "./settings.service.js";
-import { deliver, mailProvider, missingMailSetup } from "./mailer.js";
+import { deliver, mailProvider, mailWorks, missingMailSetup } from "./mailer.js";
 import { ApiError } from "../utils/ApiError.js";
 
 export const escapeHtml = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Whether email can be sent now. sendEmail() only logs while it isn't set up, so ask first when someone is waiting for the message. */
+export const emailWorks = async (): Promise<boolean> => mailWorks(await integrations.email());
 
 // Email settings come from Admin -> Settings (env fallback), so they are read per email
 export const sendEmail = async (

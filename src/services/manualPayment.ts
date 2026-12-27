@@ -47,6 +47,23 @@ export const normalizeTransactionId = (value: unknown): string => asciiDigits(St
 /** Letters and digits only; the wallets use 8 to 10, with room for changes on their side. */
 export const isTransactionId = (value: string): boolean => /^[A-Z0-9]{6,20}$/.test(value);
 
+/** Fewer reviewed payments than this say nothing about how long a check takes. */
+export const MIN_REVIEW_SAMPLES = 5;
+
+/**
+ * How long payments really waited to be checked: the median, in minutes, so one slow night doesn't
+ * decide it. Null when too few have been checked; checkout then shows no figure.
+ */
+export const typicalReviewMinutes = (reviews: Array<{ submittedAt: Date; reviewedAt: unknown }>): number | null => {
+  const minutes = reviews
+    .map(({ submittedAt, reviewedAt }) => (new Date(String(reviewedAt)).getTime() - submittedAt.getTime()) / 60_000)
+    .filter((value) => Number.isFinite(value) && value >= 0)
+    .sort((a, b) => a - b);
+  if (minutes.length < MIN_REVIEW_SAMPLES) return null;
+  const middle = Math.floor(minutes.length / 2);
+  return Math.max(1, Math.round(minutes.length % 2 ? minutes[middle] : (minutes[middle - 1] + minutes[middle]) / 2));
+};
+
 /** What is wrong with a submitted payment, in words for the customer; null when it looks right. */
 export const manualPaymentProblem = (
   method: ManualMethod,

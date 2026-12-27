@@ -94,20 +94,42 @@ export const serializePayment = (payment: Payment & { user?: UserRef | null }) =
   };
 };
 
+/**
+ * What the checkout asked this customer to send, when the price rose or a coupon ended before they
+ * submitted. Never more than the price: the value comes from their browser and is printed on a receipt.
+ */
+export const askedAmount = (payment: Payment): number => {
+  const shown = Number((payment.providerData as { shownAmount?: unknown } | null)?.shownAmount);
+  return shown > 0 && shown < payment.amount ? shown : payment.amount;
+};
+
 /** A payment as its own customer sees it: no admin notes or reviewer. */
-export const serializeMyPayment = (payment: Payment, item: string) => ({
-  _id: payment.id,
-  item,
-  billingCycle: payment.billingCycle,
-  amount: payment.amount,
-  currency: payment.currency,
-  provider: payment.provider,
-  status: payment.status,
-  transactionId: payment.transactionId,
-  createdAt: payment.createdAt,
-  declineReason:
-    payment.status === "failed" ? (payment.providerData as { declineReason?: string } | null)?.declineReason || undefined : undefined,
-});
+export const serializeMyPayment = (payment: Payment, item: string) => {
+  const amount = askedAmount(payment);
+  // The recorded discount belongs to the recorded price
+  const discounted = amount === payment.amount && payment.discountAmount > 0;
+  return {
+    _id: payment.id,
+    item,
+    billingCycle: payment.billingCycle,
+    productSlug: payment.productSlug ?? undefined,
+    amount,
+    currency: payment.currency,
+    provider: payment.provider,
+    status: payment.status,
+    transactionId: payment.transactionId,
+    createdAt: payment.createdAt,
+    /** The rest of what a receipt shows */
+    senderNumber: payment.senderNumber ?? undefined,
+    discountAmount: discounted ? payment.discountAmount : 0,
+    couponCode: discounted ? payment.couponCode ?? undefined : undefined,
+    reviewedAt: (payment.providerData as { reviewedAt?: string } | null)?.reviewedAt || undefined,
+    premiumFrom: (payment.providerData as { premiumFrom?: string } | null)?.premiumFrom || undefined,
+    premiumUntil: (payment.providerData as { premiumUntil?: string } | null)?.premiumUntil || undefined,
+    declineReason:
+      payment.status === "failed" ? (payment.providerData as { declineReason?: string } | null)?.declineReason || undefined : undefined,
+  };
+};
 
 export const serializeBlog = (blog: Partial<Blog> & { id: string; author?: UserRef | null }) => {
   const { author, authorId, ...rest } = blog;

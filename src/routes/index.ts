@@ -10,8 +10,11 @@ import pageContentRoutes from "./pageContent.routes.js";
 import contactRoutes from "./contact.routes.js";
 import jobsRoutes from "./jobs.routes.js";
 import screeningRoutes from "./screening.routes.js";
+import reviewsRoutes from "./reviews.routes.js";
 import { getDatabaseStatus } from "../config/database.js";
-import { integrations } from "../services/settings.service.js";
+import { getSetting, integrations } from "../services/settings.service.js";
+import { openWallets } from "../services/payment.service.js";
+import { whatsappNumber } from "../utils/whatsapp.js";
 
 const router = Router();
 
@@ -26,13 +29,23 @@ router.use("/admin", adminRoutes);
 router.use("/contact", contactRoutes);
 router.use("/jobs", jobsRoutes);
 router.use("/screenings", screeningRoutes);
+router.use("/reviews", reviewsRoutes);
 
 // Public, non-secret settings the frontend needs at runtime (set in Admin -> Settings)
 router.get("/config", async (_req, res, next) => {
   try {
-    const { clientId } = await integrations.google();
+    const [{ clientId }, whatsapp, supportHours, wallets] = await Promise.all([
+      integrations.google(),
+      getSetting("SUPPORT_WHATSAPP"),
+      getSetting("SUPPORT_HOURS"),
+      // The rest, such as Google sign-in, must not depend on the payment settings
+      openWallets().catch((error: Error) => {
+        console.warn(`Could not read the payment methods: ${error.message}`);
+        return undefined;
+      }),
+    ]);
     res.set("Cache-Control", "public, max-age=60");
-    res.json({ success: true, data: { googleClientId: clientId } });
+    res.json({ success: true, data: { googleClientId: clientId, supportWhatsapp: whatsappNumber(whatsapp), supportHours: supportHours ?? "", wallets } });
   } catch (error) {
     next(error);
   }

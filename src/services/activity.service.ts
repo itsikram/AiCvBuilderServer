@@ -33,6 +33,8 @@ export const ACTIVITY_TYPES = {
   "order.delivered": "Order delivered",
   "pdf_credit.used": "Used a PDF credit",
   "screening.scored": "Screened a CV (employer)",
+  "review.submitted": "Wrote a review",
+  "review.checked": "Review checked by admin",
 } as const;
 
 export type ActivityType = keyof typeof ACTIVITY_TYPES;

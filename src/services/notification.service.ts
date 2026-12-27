@@ -15,6 +15,7 @@ const EVENT_SETTINGS = {
   newUser: "NOTIFY_NEW_USER",
   purchaseRequest: "NOTIFY_PURCHASE_REQUEST",
   cvCreated: "NOTIFY_CV_CREATED",
+  newReview: "NOTIFY_NEW_REVIEW",
 } as const;
 
 export type AdminEvent = keyof typeof EVENT_SETTINGS;
@@ -109,6 +110,31 @@ export const announceNewUser = (req: Request, user: UserRef, method: "email" | "
       ["Time", bdTime()],
     ],
     link: activityLink(user.id),
+  });
+};
+
+/** A new or changed review, waiting to be checked: logs it and emails the admins. */
+export const announceReview = (req: Request, user: UserRef, review: { id: string; rating: number; text: string; displayName: string }): void => {
+  recordActivity({
+    userId: user.id,
+    type: "review.submitted",
+    message: `Wrote a ${review.rating}-star review`,
+    metadata: { reviewId: review.id, rating: review.rating },
+    req,
+  });
+  notifyAdmins("newReview", {
+    subject: `New ${review.rating}-star review from ${user.name}`,
+    heading: "A review is waiting for you",
+    intro: "Publish it if it is genuine, good or bad. Hide it only for spam, abuse or private details.",
+    rows: [
+      ["User", user.name],
+      ["Email", user.email],
+      ["Shown as", review.displayName],
+      ["Stars", review.rating],
+      ["Review", review.text],
+      ["Time", bdTime()],
+    ],
+    link: { label: "Check reviews", path: "/admin/reviews" },
   });
 };
 

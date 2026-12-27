@@ -2,7 +2,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import dns from "node:dns";
 import nodemailer from "nodemailer";
-import { deliver, mailProvider, missingMailSetup, senderAddress, type MailSettings } from "./mailer.js";
+import { deliver, mailProvider, mailWorks, missingMailSetup, senderAddress, type MailSettings } from "./mailer.js";
 
 // No network: fake DNS, fake SMTP transports and a fake Resend API
 interface FakeOptions { host: string; port: number; secure: boolean; requireTLS?: boolean; auth?: { user: string; pass: string }; tls?: { servername?: string } }
@@ -118,6 +118,24 @@ test("reconnects after a failed send and when the settings change", async () => 
   await deliver(settings, mail);
   assert.equal(transports.length, 2);
   await deliver({ ...settings, pass: "another" }, mail);
+  assert.equal(transports.length, 3);
+});
+
+test("email counts as working only once the server has accepted the login, and a failure is remembered", async () => {
+  assert.equal(await mailWorks(gmail({ pass: "" })), false);
+  assert.equal(transports.length, 0);
+
+  const blocked = gmail();
+  verifyError = (port) => new Error(`no route to ${port}`);
+  assert.equal(await mailWorks(blocked), false);
+  assert.equal(transports.length, 2);
+  // The next visitor isn't kept waiting for the same failure, but corrected settings are tried at once
+  assert.equal(await mailWorks(blocked), false);
+  assert.equal(transports.length, 2);
+  verifyError = () => undefined;
+  assert.equal(await mailWorks({ ...blocked, pass: "corrected" }), true);
+  // The email then goes over the connection that was checked
+  await deliver({ ...blocked, pass: "corrected" }, mail);
   assert.equal(transports.length, 3);
 });
 
