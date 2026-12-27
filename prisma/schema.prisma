@@ -125,6 +125,20 @@ enum PageId {
   blog
 }
 
+enum ReviewStatus {
+  pending
+  published
+  hidden
+}
+
+/// Why an admin hid a review. "Too critical" is not a reason: genuine criticism is published.
+enum ReviewHiddenReason {
+  spam
+  abusive
+  private_info
+  not_genuine
+}
+
 model User {
   id                       String             @id @default(cuid()) @db.VarChar(36)
   name                     String             @db.VarChar(191)
@@ -186,6 +200,7 @@ model User {
   accessCodes    AccessCode[]
   screenings     Screening[]
   jobCirculars   JobCircular[]
+  review         Review?
 
   @@index([googleId])
   @@index([emailVerificationToken])
@@ -404,6 +419,8 @@ model PaymentConfig {
   provider     PaymentProvider   @default(bkash)
   number       String?           @db.VarChar(40)
   accountType  WalletAccountType @default(personal)
+  /// The name the wallet app shows for this number, so customers can check it before they send
+  accountName  String            @default("") @db.VarChar(80)
   instructions String            @db.Text
   enabled      Boolean           @default(true)
   isActive     Boolean           @default(true)
@@ -613,6 +630,34 @@ model ScreeningCandidate {
 
   @@index([screeningId, score])
   @@map("screening_candidates")
+}
+
+/// A customer's review of the site, one per account (Dashboard -> Your review). An admin checks it in
+/// Admin -> Reviews; published ones are public. The rules are in src/services/reviewRules.ts.
+model Review {
+  id           String              @id @default(cuid()) @db.VarChar(36)
+  userId       String              @unique @db.VarChar(36)
+  /// 1 to 5 stars
+  rating       Int
+  text         String              @db.Text
+  /// The name the customer chose to show publicly
+  displayName  String              @db.VarChar(60)
+  /// Who they are, in their own words, e.g. "Fresher, Rajshahi"
+  detail       String              @default("") @db.VarChar(80)
+  language     Language            @default(en)
+  status       ReviewStatus        @default(pending)
+  /// Set while status is hidden
+  hiddenReason ReviewHiddenReason?
+  /// The site's public answer
+  reply        String?             @db.Text
+  publishedAt  DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, publishedAt])
+  @@map("reviews")
 }
 
 /// One row per day of site-wide counters

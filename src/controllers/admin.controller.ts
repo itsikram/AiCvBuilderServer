@@ -335,8 +335,8 @@ export const getPayments = asyncHandler(async (req: AuthRequest, res: Response) 
 });
 
 export const updatePayment = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const body = (req.body ?? {}) as { status?: unknown; note?: unknown; reviewNotes?: unknown };
-  const payment = await reviewPayment(String(req.params.id), { status: body.status, note: body.note ?? body.reviewNotes }, req.user!);
+  const { status, note, reviewNotes, seenAt, receivedShown } = (req.body ?? {}) as Record<string, unknown>;
+  const payment = await reviewPayment(String(req.params.id), { status, note: note ?? reviewNotes, seenAt, receivedShown }, req.user!);
   res.json({ success: true, data: serializePayment(payment) });
 });
 

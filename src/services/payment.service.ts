@@ -19,9 +19,10 @@ import {
   normalizeTransactionId,
   normalizeWalletNumber,
   PLACEHOLDER_PREFIX,
+  typicalReviewMinutes,
   type ManualMethod,
 } from "./manualPayment.js";
-import { Prisma, type Payment, type PaymentConfig, type PaymentProvider, type Product } from "../generated/prisma/client.js";
+import { Prisma, type Payment, type PaymentConfig, type PaymentProvider, type PaymentStatus, type Product } from "../generated/prisma/client.js";
 
 const PASS_LENGTHS: Record<PassCycle, string> = { weekly: "7-day", monthly: "30-day", yearly: "1-year" };
 
@@ -161,6 +162,26 @@ type PaymentRow = {
   currency: string;
 };
 
+/** Keeps the dates a pass covers on its payment, for the customer's receipt. Premium is already on, so a failure here only leaves them off. */
+const recordPremiumPeriod = async (paymentId: string, cycle: PassCycle, until: Date | null) => {
+  if (!until) return;
+  try {
+    const row = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId }, select: { providerData: true } });
+    await prisma.payment.update({
+      where: { id: paymentId },
+      data: {
+        providerData: asJson({
+          ...((row.providerData as Record<string, unknown> | null) ?? {}),
+          premiumFrom: new Date(until.getTime() - PASS_DAYS[cycle] * 24 * 60 * 60 * 1000).toISOString(),
+          premiumUntil: until.toISOString(),
+        }),
+      },
+    });
+  } catch (error) {
+    console.error("Could not save the Premium dates on payment", paymentId, error);
+  }
+};
+
 /** Gives what a now-completed payment bought (a pass or a product), counts the coupon and the revenue. */
 export const completePayment = async (payment: PaymentRow) => {
   if (payment.productSlug) {
@@ -170,7 +191,9 @@ export const completePayment = async (payment: PaymentRow) => {
   }
   const user = payment.userId ? await prisma.user.findUnique({ where: { id: payment.userId } }) : null;
   if (user) {
-    await activatePremium(user, payment.billingCycle ?? "monthly");
+    const cycle = payment.billingCycle ?? "monthly";
+    await activatePremium(user, cycle);
+    await recordPremiumPeriod(payment.id, cycle, user.subscriptionExpiresAt);
     notifyUser(user, {
       subject: "Payment confirmed: your Premium is active",
       heading: "Thanks, your Premium is active",
@@ -305,17 +328,55 @@ export const getMethodConfigs = async (): Promise<Partial<Record<ManualMethod, P
 
 const isOpen = (config?: PaymentConfig): config is PaymentConfig & { number: string } => Boolean(config?.enabled && config.number?.trim());
 
+/** Which wallets checkout offers right now: names only, since their numbers are for signed-in customers. */
+export const openWallets = async (): Promise<ManualMethod[]> => {
+  const configs = await getMethodConfigs();
+  return MANUAL_METHODS.filter((method) => isOpen(configs[method]));
+};
+
+/** How long the latest payments waited to be checked (up to 30 of them, from the last 60 days). */
+const recentReviewMinutes = async (): Promise<number | null> => {
+  const payments = await prisma.payment.findMany({
+    where: {
+      provider: { in: [...MANUAL_METHODS] },
+      status: { in: ["completed", "failed"] },
+      createdAt: { gte: new Date(Date.now() - 60 * 24 * 3600_000) },
+      NOT: { transactionId: { startsWith: PLACEHOLDER_PREFIX } },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 30,
+    select: { createdAt: true, providerData: true },
+  });
+  return typicalReviewMinutes(
+    payments.map((payment) => {
+      const details = payment.providerData as { reviewedAt?: string; resubmittedAt?: string } | null;
+      return { submittedAt: details?.resubmittedAt ? new Date(details.resubmittedAt) : payment.createdAt, reviewedAt: details?.reviewedAt };
+    })
+  );
+};
+
 /** What checkout offers: the switched-on wallets with their numbers, and cards once SSLCommerz is set up. */
 export const getCheckoutMethods = async () => {
-  const [configs, ssl] = await Promise.all([getMethodConfigs(), integrations.sslcommerz()]);
+  const [configs, ssl, reviewMinutes] = await Promise.all([getMethodConfigs(), integrations.sslcommerz(), recentReviewMinutes()]);
   return {
     methods: MANUAL_METHODS.flatMap((method) => {
       const config = configs[method];
       return isOpen(config)
-        ? [{ method, name: METHOD_NAMES[method], number: config.number, accountType: config.accountType, instructions: config.instructions }]
+        ? [
+            {
+              method,
+              name: METHOD_NAMES[method],
+              number: config.number,
+              accountType: config.accountType,
+              accountName: config.accountName,
+              instructions: config.instructions,
+            },
+          ]
         : [];
     }),
     card: Boolean(ssl.storeId && ssl.storePass),
+    /** How long payments usually wait to be checked, measured; null until enough have been */
+    reviewMinutes,
   };
 };
 
@@ -327,6 +388,7 @@ export const getMethodSettings = async () => {
     name: METHOD_NAMES[method],
     number: configs[method]?.number ?? "",
     accountType: configs[method]?.accountType ?? "personal",
+    accountName: configs[method]?.accountName ?? "",
     instructions: configs[method]?.instructions ?? "",
     enabled: isOpen(configs[method]),
     updatedAt: configs[method]?.updatedAt ?? null,
@@ -351,6 +413,8 @@ export const saveMethodSettings = async (method: ManualMethod, input: Record<str
         provider: method,
         number,
         accountType: isAccountType(input.accountType) ? input.accountType : previous?.accountType ?? "personal",
+        // An admin page loaded before this field existed doesn't send it: keep the saved name
+        accountName: typeof input.accountName === "string" ? input.accountName.trim().slice(0, 80) : previous?.accountName ?? "",
         instructions: typeof input.instructions === "string" ? input.instructions.trim().slice(0, 1000) : "",
         enabled,
         isActive: true,
@@ -360,42 +424,146 @@ export const saveMethodSettings = async (method: ManualMethod, input: Record<str
   });
 };
 
-const DUPLICATE_TRANSACTION = "This transaction ID has already been submitted. If it's yours, it is on your Billing page.";
+const duplicateTransaction = () =>
+  new ApiError(409, "This transaction ID has already been submitted. If it's yours, it is on your Billing page.", true, undefined, "TRX_DUPLICATE");
+
+/** How often a customer can ask for the same declined payment to be checked again. */
+const MAX_RESUBMISSIONS = 2;
+
+/** Whether a checkout is for exactly what an earlier payment was for. */
+const isSameItem = (payment: Payment, input: PurchaseInput) =>
+  input.productSlug
+    ? payment.productSlug === String(input.productSlug)
+    : !payment.productSlug &&
+      payment.planSlug === String(input.planSlug || "premium") &&
+      payment.billingCycle === (isPassCycle(input.billingCycle) ? input.billingCycle : "monthly");
+
+/**
+ * The price the checkout showed, when it isn't the real one: the price or coupon can change between
+ * showing the amount and submitting. It comes from the customer's browser, so it is a claim, not proof.
+ */
+const differentAmount = (shown: unknown, real: number) => {
+  const amount = Number(shown);
+  return Number.isFinite(amount) && amount > 0 && amount !== real ? Math.round(amount) : undefined;
+};
+
+/**
+ * A customer's own declined payment, submitted again with the same transaction ID: back to waiting,
+ * with the earlier decision kept for the admin who looks at it next. The transaction ID is unique, so
+ * without this "check it and submit again" would always be refused. The wallet, the length of a pass
+ * and a forgotten coupon can be corrected. An order belongs to its product, so that can't change.
+ */
+const resubmitDeclinedPayment = async (
+  existing: Payment,
+  method: ManualMethod,
+  senderNumber: string,
+  /** Our number for the wallet chosen now */
+  ourNumber: string | null | undefined,
+  /** Only when the customer changed or added something */
+  purchase: Purchase | undefined,
+  shown: unknown
+) => {
+  const wasPass = !existing.productSlug;
+  const otherPass = purchase && (purchase.planSlug !== existing.planSlug || purchase.billingCycle !== existing.billingCycle);
+  if (purchase && (wasPass ? Boolean(purchase.product) : purchase.product?.slug !== existing.productSlug)) {
+    throw new ApiError(
+      409,
+      "This transaction ID was submitted for something else. Don't pay again: contact us and we'll sort it out.",
+      true,
+      undefined,
+      "TRX_OTHER_ITEM"
+    );
+  }
+  const details = (existing.providerData as Record<string, unknown> | null) ?? {};
+  const resubmissions = Number(details.resubmissions) || 0;
+  if (resubmissions >= MAX_RESUBMISSIONS) {
+    throw new ApiError(
+      409,
+      "We've already checked this payment again and couldn't confirm it. Please contact us with a screenshot of your payment message.",
+      true,
+      undefined,
+      "TRX_CHECKED_AGAIN"
+    );
+  }
+  // The first submission's price stays, unless they correct the pass or add the coupon they left out
+  const addsCoupon = purchase && purchase.discount > 0 && !existing.discountAmount && purchase.amount + purchase.discount === existing.amount;
+  const repriced = wasPass && (otherPass || addsCoupon) ? purchase : undefined;
+  const { count } = await prisma.payment.updateMany({
+    where: { id: existing.id, status: "failed" },
+    data: {
+      status: "pending",
+      senderNumber,
+      provider: method,
+      ...(repriced && {
+        planSlug: repriced.planSlug,
+        billingCycle: repriced.billingCycle,
+        amount: repriced.amount,
+        discountAmount: repriced.discount,
+        couponCode: repriced.couponCode ?? null,
+      }),
+      providerData: asJson({
+        ...details,
+        ...(existing.provider !== method && { sentTo: ourNumber }),
+        ...(repriced && { shownAmount: differentAmount(shown, repriced.amount) }),
+        declineReason: "",
+        previousDecline: details.declineReason || "Declined without a reason",
+        resubmissions: resubmissions + 1,
+        resubmittedAt: new Date().toISOString(),
+      }),
+    },
+  });
+  if (!count) throw duplicateTransaction();
+  await reopenOrdersForPayment(existing.id);
+  if (purchase?.orderNotes || purchase?.resumeId) {
+    await prisma.order.updateMany({
+      where: { paymentId: existing.id, status: "awaiting_payment" },
+      data: { ...(purchase.orderNotes && { notes: purchase.orderNotes }), ...(purchase.resumeId && { resumeId: purchase.resumeId }) },
+    });
+  }
+  return prisma.payment.findUniqueOrThrow({ where: { id: existing.id } });
+};
 
 /** Records a payment the customer says they made, for an admin to review. */
 export const submitManualPayment = async (
   userId: string,
   method: ManualMethod,
-  details: { senderNumber: unknown; transactionId: unknown },
+  details: { senderNumber: unknown; transactionId: unknown; shownAmount?: unknown },
   input: PurchaseInput
 ) => {
   const config = (await getMethodConfigs())[method];
-  if (!isOpen(config)) throw new ApiError(503, `${METHOD_NAMES[method]} payments aren't available right now. Please choose another method.`);
-
   const senderNumber = normalizeWalletNumber(details.senderNumber);
   const transactionId = normalizeTransactionId(details.transactionId);
-  const problem = manualPaymentProblem(method, { senderNumber, transactionId, ourNumber: config.number });
+  const problem = manualPaymentProblem(method, { senderNumber, transactionId, ourNumber: config?.number });
   if (problem) throw new ApiError(400, problem);
 
-  if (await prisma.payment.findUnique({ where: { transactionId }, select: { id: true } })) {
-    throw new ApiError(409, DUPLICATE_TRANSACTION);
+  const existing = await prisma.payment.findUnique({ where: { transactionId } });
+  if (existing && (existing.userId !== userId || existing.status !== "failed")) throw duplicateTransaction();
+  // Asking for another look at money already sent works even if that wallet or item is no longer offered
+  const sameAgain = existing && existing.provider === method && isSameItem(existing, input);
+  if (sameAgain && !(input.couponCode && !existing.discountAmount) && !input.orderNotes && !input.resumeId) {
+    return resubmitDeclinedPayment(existing, method, senderNumber, config?.number, undefined, undefined);
   }
+  if (!sameAgain && !isOpen(config)) throw new ApiError(503, `${METHOD_NAMES[method]} payments aren't available right now. Please choose another method.`);
   const purchase = await resolvePurchase(userId, input);
+  if (existing) return resubmitDeclinedPayment(existing, method, senderNumber, config?.number, purchase, details.shownAmount);
   try {
     return await createPendingPayment(
       userId,
       purchase,
       method,
       transactionId,
-      { sentTo: config.number, submittedAt: new Date().toISOString() },
+      // The money is already sent, so the payment is taken at any price; the admin sees what the browser says it asked for
+      { sentTo: config?.number, submittedAt: new Date().toISOString(), shownAmount: differentAmount(details.shownAmount, purchase.amount) },
       senderNumber
     );
   } catch (error) {
     // The same ID submitted twice at the same moment
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") throw new ApiError(409, DUPLICATE_TRANSACTION);
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") throw duplicateTransaction();
     throw error;
   }
 };
+
+const alreadyReviewed = () => new ApiError(409, "This payment has already been reviewed. Reload the page to see its status.");
 
 /**
  * An admin's decision. Approving gives what was bought exactly once: the status changes in one
@@ -404,7 +572,14 @@ export const submitManualPayment = async (
  */
 export const reviewPayment = async (
   id: string,
-  decision: { status?: unknown; note?: unknown },
+  /** seenAt: the payment's updatedAt when the admin's page loaded it */
+  decision: {
+    status?: unknown;
+    note?: unknown;
+    seenAt?: unknown;
+    /** Whether the amount the checkout showed is what arrived, when it isn't the price */
+    receivedShown?: unknown;
+  },
   admin: { userId: string; email: string }
 ) => {
   const { status } = decision;
@@ -414,12 +589,25 @@ export const reviewPayment = async (
 
   const approve = status === "completed";
   const note = typeof decision.note === "string" ? decision.note.trim().slice(0, 1000) : "";
+  const open: PaymentStatus[] = approve ? ["pending", "failed", "cancelled"] : ["pending"];
+  if (!open.includes(payment.status)) throw alreadyReviewed();
+  // A customer can correct a declined payment, also its pass, so an admin decides only on what they saw
+  if (typeof decision.seenAt === "string" && new Date(decision.seenAt).getTime() !== payment.updatedAt.getTime()) {
+    throw new ApiError(409, "This payment has changed since you opened it. Check it again before you decide.");
+  }
+  // Only the admin can tell which amount arrived. It then counts in the totals, on the order and on the receipt.
+  const details = (payment.providerData as Record<string, unknown> | null) ?? {};
+  const shown = Number(details.shownAmount);
+  const answered = approve && shown > 0 && typeof decision.receivedShown === "boolean";
+  const amount = answered && decision.receivedShown ? shown : payment.amount;
   const { count } = await prisma.payment.updateMany({
-    where: { id, status: { in: approve ? ["pending", "failed", "cancelled"] : ["pending"] } },
+    where: { id, status: { in: open }, updatedAt: payment.updatedAt },
     data: {
       status,
+      ...(amount !== payment.amount && { amount, discountAmount: 0 }),
       providerData: asJson({
-        ...((payment.providerData as Record<string, unknown> | null) ?? {}),
+        ...details,
+        ...(answered && { shownAmount: undefined }),
         // The customer sees why a payment was declined; a note on an approved one is for admins
         reviewNotes: approve ? note : "",
         declineReason: approve ? "" : note,
@@ -429,13 +617,14 @@ export const reviewPayment = async (
       }),
     },
   });
-  if (!count) throw new ApiError(409, "This payment has already been reviewed. Reload the page to see its status.");
+  if (!count) throw alreadyReviewed();
 
   const method = METHOD_NAMES[payment.provider];
   if (approve) {
-    // A declined payment's order was cancelled with it
-    if (payment.status !== "pending") await reopenOrdersForPayment(payment.id);
-    await completePayment(payment);
+    // An earlier decline cancelled the order, and it may still be cancelled when the payment is waiting again
+    await reopenOrdersForPayment(payment.id);
+    if (amount !== payment.amount) await prisma.order.updateMany({ where: { paymentId: payment.id }, data: { amount } });
+    await completePayment({ ...payment, amount });
   } else {
     await failPayment(payment);
     if (payment.user) {
@@ -451,7 +640,7 @@ export const reviewPayment = async (
       });
     }
   }
-  recordPaymentOutcome(payment, approve, `${approve ? "approved" : "declined"} by an admin (${method})`, {
+  recordPaymentOutcome({ ...payment, amount }, approve, `${approve ? "approved" : "declined"} by an admin (${method})`, {
     reviewNotes: note || undefined,
     reviewedBy: admin.email,
   });

@@ -178,7 +178,10 @@ export const createResume = asyncHandler(async (req: AuthRequest, res: Response)
 export const updateResume = asyncHandler(async (req: AuthRequest, res: Response) => {
   // Only whitelisted, validated fields reach the database (validate() replaced req.body)
   const { content, theme, sectionOrder, ...fields } = req.body as UpdateResumeInput;
-  await findOwnResume(String(req.params.id), req.user!.userId);
+  const existing = await findOwnResume(String(req.params.id), req.user!.userId);
+  // Autosave always sends the template, so only a change of template is checked. A CV made on Premium
+  // keeps its design and stays editable after Premium ends, and so do its copies (Free still allows only 2 CVs).
+  if (fields.templateId === existing.templateId) delete fields.templateId;
   if (fields.templateId) {
     const user = await loadUser(req.user!.userId);
     fields.templateId = (await resolveTemplateForUser(fields.templateId, user)).slug;

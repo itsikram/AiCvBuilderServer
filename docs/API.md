@@ -250,24 +250,62 @@ Multipart `file` (PDF or .docx, up to 10 MB) and optional `resumeId`; same resul
 What checkout offers: the wallets switched on in Admin -> Payments with the number to pay to, and
 `card: true` only when SSLCommerz is set up.
 ```json
-{ "methods": [{ "method": "bkash", "name": "bKash", "number": "017…", "accountType": "personal", "instructions": "" }], "card": false }
+{ "methods": [{ "method": "bkash", "name": "bKash", "number": "017…", "accountType": "personal", "accountName": "", "instructions": "" }], "card": false, "reviewMinutes": null }
 ```
+`accountName` is the name the wallet app shows for the number, when an admin has entered it.
+`reviewMinutes` is how long recent payments really took to check, or `null` while there are too few to say.
 
 ### POST /payments/manual (auth)
 A bKash, Nagad or Rocket payment the customer has already sent; an admin approves or declines it.
 ```json
 { "method": "nagad", "senderNumber": "017XXXXXXXX", "transactionId": "71R5ABCD", "planSlug": "premium", "billingCycle": "monthly", "couponCode": "AICVBD20" }
 ```
-400 when the number or transaction ID looks wrong, 409 when the transaction ID was already
-submitted, 503 when that method is off. `POST /payments/bkash` and `GET /payments/bkash/config` still
+`shownAmount` (optional) is the price the page showed; it is kept for the admin when it differs from the real one,
+as the browser's claim. When it is lower, the customer's own list, confirmation and receipt show that amount.
+400 when the number or transaction ID looks wrong, 503 when that method is off, 409 with a `code` when
+the transaction ID can't be used: `TRX_DUPLICATE` (already submitted), `TRX_OTHER_ITEM` (their declined payment
+was for a product or for Premium, and this is for another) or `TRX_CHECKED_AGAIN`.
+The customer can send their own declined payment again up to 2 times; it goes back to `pending` with the same
+`paymentId`. They may correct the wallet, the length of the pass and a forgotten coupon. The same payment
+unchanged is taken even when that method or item is no longer offered. `POST /payments/bkash` and `GET /payments/bkash/config` still
 work for pages loaded before this existed.
 
 ### GET /payments/history (auth)
-The user's own payments: `item`, `amount`, `provider`, `status`, `transactionId`, `declineReason`.
+The user's own payments: `item`, `productSlug`, `amount`, `discountAmount`, `couponCode`, `provider`,
+`senderNumber`, `status`, `transactionId`, `declineReason`, `reviewedAt`, and `premiumFrom` and `premiumUntil`
+for an approved pass.
 
 ### POST /payments/sslcommerz/ipn
 SSLCommerz IPN callback (server-to-server). Only for SSLCommerz checkouts, and checked with
 SSLCommerz's validation API before anything is granted.
+
+---
+
+## Reviews
+
+One per account, only from someone who has made a CV here, never from an admin. A new or changed review
+is `pending` until an admin publishes it.
+
+### GET /reviews?page=1&limit=12
+Published reviews, newest first: `{ reviews, total, average }`. `average` is `null` below 3 reviews.
+`verifiedBuyer` is true when the writer has a completed payment.
+
+### GET /reviews/mine (auth)
+`{ review, eligibility }`; `eligibility` is `ok`, `no_cv` or `admin`.
+
+### PUT /reviews/mine (auth), DELETE /reviews/mine (auth)
+```json
+{ "rating": 5, "text": "…", "displayName": "Ayesha R.", "detail": "Fresher, Dhaka", "language": "en", "consent": true }
+```
+400 for links, email addresses or phone numbers, 403 when the account can't review.
+
+---
+
+## Public settings
+
+### GET /config
+`{ googleClientId, supportWhatsapp, supportHours, wallets }`. `supportWhatsapp` is digits with the country code,
+or empty; `wallets` lists the methods that are switched on, by name only (the numbers need a login).
 
 ---
 
@@ -395,16 +433,25 @@ email, number or the transaction ID; `from` and `to` are Bangladesh dates (`2026
 and `awaitingReview` (ignores the filters).
 ### PATCH /admin/payments/:id
 ```json
-{ "status": "completed", "note": "optional" }
+{ "status": "completed", "note": "optional", "seenAt": "<the payment's updatedAt>", "receivedShown": true }
 ```
+With `seenAt`, 409 when the payment has changed since then (the customer may have corrected it).
+`receivedShown` matters only when the payment has a `shownAmount`: `true` when that amount arrived (it becomes the
+payment's and the order's amount), `false` when the full price did.
 `completed` approves and gives what was bought, once; `failed` declines and emails the customer, with
 `note` as the reason. A declined payment can be approved later; an approved one returns 409.
 ### GET /admin/payment-methods, PUT /admin/payment-methods/:method
 ```json
-{ "number": "017XXXXXXXX", "accountType": "personal", "instructions": "", "enabled": true }
+{ "number": "017XXXXXXXX", "accountType": "personal", "accountName": "", "instructions": "", "enabled": true }
 ```
 `method`: `bkash`, `nagad` or `rocket`. `accountType`: `personal` (Send Money), `merchant` (Payment) or
-`agent` (Cash Out).
+`agent` (Cash Out). `accountName` is optional and shown at checkout; leaving it out keeps the saved one.
+### GET /admin/reviews?status=pending|published|hidden|all, PATCH /admin/reviews/:id
+```json
+{ "status": "hidden", "hiddenReason": "spam", "reply": "optional, public", "seenAt": "<the review's updatedAt>" }
+```
+`hiddenReason` is needed to hide: `spam`, `abusive`, `private_info` or `not_genuine`. The customer's words can't be edited.
+With `seenAt`, 409 when the customer has changed the review since then.
 ### GET /admin/coupons
 ### POST /admin/coupons
 ### GET /admin/templates

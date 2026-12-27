@@ -97,6 +97,24 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
   { key: "COMPANY_NAME", group: "site", label: "Company name", type: "text", envFallback: false, default: config.app.name },
   { key: "COMPANY_ADDRESS", group: "site", label: "Company address", type: "text", envFallback: false, default: "Dhaka, Bangladesh" },
   { key: "COMPANY_PHONE", group: "site", label: "Company phone", type: "text", envFallback: false, placeholder: "+880 1XXX-XXXXXX" },
+  {
+    key: "SUPPORT_WHATSAPP",
+    group: "site",
+    label: "WhatsApp support number",
+    type: "text",
+    help: "Public: shows a WhatsApp link in the footer and on the pricing, checkout and contact pages. Leave empty to hide it",
+    envFallback: false,
+    placeholder: "01XXXXXXXXX",
+  },
+  {
+    key: "SUPPORT_HOURS",
+    group: "site",
+    label: "Support hours",
+    type: "text",
+    help: "Public: shown beside the WhatsApp button. Only promise hours when someone answers",
+    envFallback: false,
+    placeholder: "10 am - 8 pm, Saturday to Thursday",
+  },
   { key: "DEFAULT_CURRENCY", group: "site", label: "Default currency", type: "text", envFallback: false, default: "BDT" },
   { key: "TAX_RATE", group: "site", label: "Tax rate (%)", type: "number", envFallback: false, default: "0" },
 
@@ -171,6 +189,7 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     envFallback: false,
     default: "true",
   },
+  { key: "NOTIFY_NEW_REVIEW", group: "notifications", label: "Review written", type: "boolean", help: "A new or changed review to check in Admin -> Reviews", envFallback: false, default: "true" },
   { key: "NOTIFY_CV_CREATED", group: "notifications", label: "CV created", type: "boolean", help: "New, copied, imported, uploaded or translated", envFallback: false, default: "true" },
 
   { key: "CLOUDINARY_CLOUD_NAME", group: "storage", label: "Cloud name", type: "text", placeholder: "your-cloud-name" },

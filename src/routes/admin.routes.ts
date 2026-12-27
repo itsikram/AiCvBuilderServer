@@ -5,6 +5,7 @@ import * as adminResumesController from "../controllers/adminResumes.controller.
 import * as growthController from "../controllers/growth.controller.js";
 import * as insightsController from "../controllers/insights.controller.js";
 import * as contactMessagesController from "../controllers/contactMessages.controller.js";
+import * as reviewsController from "../controllers/reviews.controller.js";
 import { authenticate, requireAdmin } from "../middleware/auth.middleware.js";
 import { validate } from "../middleware/validate.middleware.js";
 import {
@@ -67,6 +68,10 @@ router.delete("/jobs/:id", byId, growthController.deleteJob);
 router.get("/contact-messages", contactMessagesController.listContactMessages);
 router.patch("/contact-messages/:id", byId, contactMessagesController.updateContactMessage);
 router.delete("/contact-messages/:id", byId, contactMessagesController.deleteContactMessage);
+
+// Customer reviews
+router.get("/reviews", reviewsController.listReviews);
+router.patch("/reviews/:id", byId, reviewsController.decideReview);
 
 router.get("/users", adminController.getUsers);
 router.patch("/users/:id", byId, validate(adminUpdateUserSchema), adminController.updateUser);

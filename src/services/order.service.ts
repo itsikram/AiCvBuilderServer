@@ -61,8 +61,8 @@ export const fulfillOrderForPayment = async (paymentId: string) => {
       paragraphs: [
         `We've received your payment for "${product.name}".`,
         product.deliveryDays
-          ? `We'll deliver it within ${product.deliveryDays} day${product.deliveryDays === 1 ? "" : "s"}. You'll get an email, and it will appear in My orders.`
-          : "We'll email you when it's ready, and it will appear in My orders.",
+          ? `We'll deliver it within ${product.deliveryDays} day${product.deliveryDays === 1 ? "" : "s"}. It will appear in My orders.`
+          : "When it's ready, it will appear in My orders.",
       ],
       link: { label: "View my orders", path: "/dashboard/orders" },
     });
