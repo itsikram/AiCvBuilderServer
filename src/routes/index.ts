@@ -44,7 +44,8 @@ router.get("/config", async (_req, res, next) => {
         return undefined;
       }),
     ]);
-    res.set("Cache-Control", "public, max-age=60");
+    // Asked again each time (an unchanged answer is an empty 304), so an admin sees a saved setting on the site at once
+    res.set("Cache-Control", "public, no-cache");
     res.json({ success: true, data: { googleClientId: clientId, supportWhatsapp: whatsappNumber(whatsapp), supportHours: supportHours ?? "", wallets } });
   } catch (error) {
     next(error);
